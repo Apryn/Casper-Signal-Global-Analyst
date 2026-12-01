@@ -151,9 +151,11 @@ const Finance = () => {
     total_masuk: 0,
     total_keluar: 0,
     saldo_kas: 0,
+    saldo_awal: 0,
     bulan_masuk: 0,
     bulan_keluar: 0,
     bulan_saldo: 0,
+    saldo_akhir: 0,
     total_payroll_paid: 0,
   });
   const [transactions, setTransactions] = useState([]);
@@ -196,6 +198,17 @@ const Finance = () => {
   const [payrollFilterStatus, setPayrollFilterStatus] = useState('All'); // 'All', 'Paid', 'Pending'
   const [payrollSearch, setPayrollSearch] = useState('');
   const [syncingAudit, setSyncingAudit] = useState(false);
+
+  // Monthly Payroll Report (Laporan Akhir Bulan: Gaji Tgl 15 + Gaji Tgl 1)
+  const [payrollViewMode, setPayrollViewMode] = useState('period'); // 'period' | 'monthly'
+  const [monthlyReportMonth, setMonthlyReportMonth] = useState('');
+  const [monthlyPeriod15Override, setMonthlyPeriod15Override] = useState('');
+  const [monthlyPeriod1Override, setMonthlyPeriod1Override] = useState('');
+  const [monthlyReportData, setMonthlyReportData] = useState(null);
+  const [monthlyReportLoading, setMonthlyReportLoading] = useState(false);
+  const [monthlyReportSearch, setMonthlyReportSearch] = useState('');
+  const [monthlyReportFilterStatus, setMonthlyReportFilterStatus] = useState('All'); // 'All' | 'Paid' | 'Partial' | 'Pending'
+  const [selectedSlipKeys, setSelectedSlipKeys] = useState([]); // keys of recipients selected for Half-A4 Slip Gaji print
   const [newPeriodForm, setNewPeriodForm] = useState({
     period_type: '15th',
     period_date: new Date().toISOString().split('T')[0],
@@ -300,6 +313,46 @@ const Finance = () => {
       minimumFractionDigits: 0,
       maximumFractionDigits: 0,
     }).format(num);
+  };
+
+  const formatDurationIndo = (decimalHours, compact = false) => {
+    const totalMinutes = Math.round((parseFloat(decimalHours) || 0) * 60);
+    if (totalMinutes <= 0) return compact ? '0j' : '0 Jam';
+    const h = Math.floor(totalMinutes / 60);
+    const m = totalMinutes % 60;
+    if (compact) {
+      if (h > 0 && m > 0) return `${h}j ${m}m`;
+      if (h > 0) return `${h}j`;
+      return `${m}m`;
+    }
+    if (h > 0 && m > 0) return `${h} Jam ${m} Menit`;
+    if (h > 0) return `${h} Jam`;
+    return `${m} Menit`;
+  };
+
+  const parseDurationInput = (rawStr) => {
+    if (rawStr === null || rawStr === undefined) return NaN;
+    const str = String(rawStr).trim();
+    if (!str) return NaN;
+
+    // 1. "X jam Y menit" / "Xj Ym"
+    const jm = str.match(/^(\d+(?:[.,]\d+)?)\s*(?:jam|j)\b[\s,+]*(?:lebih\s+)?(\d+(?:[.,]\d+)?)\s*(?:menit|mnt|min|m)\b$/i);
+    if (jm) {
+      return parseFloat((parseFloat(jm[1].replace(',', '.')) + parseFloat(jm[2].replace(',', '.')) / 60).toFixed(2));
+    }
+    // 2. "X jam" / "Xj"
+    const jOnly = str.match(/^(\d+(?:[.,]\d+)?)\s*(?:jam|j)\b$/i);
+    if (jOnly) {
+      return parseFloat(parseFloat(jOnly[1].replace(',', '.')).toFixed(2));
+    }
+    // 3. "Y menit" / "Ym"
+    const mOnly = str.match(/^(\d+(?:[.,]\d+)?)\s*(?:menit|mnt|min|m)\b$/i);
+    if (mOnly) {
+      return parseFloat((parseFloat(mOnly[1].replace(',', '.')) / 60).toFixed(2));
+    }
+    // 4. Plain decimal/integer hours: "4", "2.5", "2,5"
+    const num = parseFloat(str.replace(',', '.'));
+    return isNaN(num) ? NaN : parseFloat(num.toFixed(2));
   };
 
   const fallbackCopyTextToClipboard = (text, key) => {
@@ -657,15 +710,16 @@ const Finance = () => {
   const handleUpdateDailyLiveDuration = async (day) => {
     if (!drilldownStreamer) return;
     const currentDur = day.rawLiveDuration !== undefined ? day.rawLiveDuration : (day.liveDuration || 0);
+    const defaultVal = currentDur > 0 ? formatDurationIndo(currentDur) : '4 Jam';
     const input = prompt(
-      `Masukkan durasi live aktual untuk ${drilldownStreamer.nama} pada tanggal ${day.shortDate} (dalam satuan jam, misal: 4 atau 2.5):`,
-      String(currentDur > 0 ? currentDur : '4')
+      `Masukkan durasi live aktual untuk ${drilldownStreamer.nama} pada tanggal ${day.shortDate}\n(Bisa format jam & menit, misal: "4 jam 18 menit", "45 menit", "2.5", atau "4"):`,
+      defaultVal
     );
     if (input === null) return; // User cancelled
 
-    const numDuration = parseFloat(input.replace(',', '.'));
+    const numDuration = parseDurationInput(input);
     if (isNaN(numDuration) || numDuration < 0) {
-      alert('Durasi live harus berupa angka jam yang valid (contoh: 4.5 atau 4)');
+      alert('Format durasi tidak valid. Contoh yang didukung: "4 jam 18 menit", "45 menit", "2.5", atau "4".');
       return;
     }
 
@@ -758,7 +812,7 @@ const Finance = () => {
     text += `🏦 *Rekening:* ${s.bankName} - ${s.bankAccountNumber} (a.n ${s.bankAccountHolder})\n`;
     text += `📅 *Periode:* ${auditStartDate} s/d ${auditEndDate} (Gaji Bulanan Full)\n`;
     text += `━━━━━━━━━━━━━━━━━━━━━━━\n`;
-    text += `⏱️ *Total Jam Live Valid:* ${s.totalLiveDuration} Jam (Max 4 Jam/Hari)\n`;
+    text += `⏱️ *Total Jam Live Valid:* ${formatDurationIndo(s.totalLiveDuration)} (Max 4 Jam/Hari)\n`;
     text += `💵 *Tarif per Jam:* ${formatRupiah(rate)} / Jam (Maks. Plafon Rp 3.000.000)\n`;
     text += `💰 *Gaji Jam Live:* ${formatRupiah(s.totalEarnedSalary || s.baseSalary)}\n`;
     
@@ -769,7 +823,7 @@ const Finance = () => {
         const shortDate = d.shortDate?.split(',').pop()?.trim() || d.shortDate || d.dateStr;
         const dur = d.rawLiveDuration !== undefined ? d.rawLiveDuration : (d.liveDuration || 0);
         const izin = d.statusIzin && d.statusIzin !== 'Normal' ? ` - ${d.statusIzin}` : '';
-        return `${shortDate} (${dur}h${izin})`;
+        return `${shortDate} (${formatDurationIndo(dur, true)}${izin})`;
       });
 
     if (under4h && under4h.length > 0) {
@@ -1148,6 +1202,614 @@ const Finance = () => {
     printWindow.document.close();
   };
 
+  const handleExportMonthlyPayrollPdf = () => {
+    if (!monthlyReportData || !monthlyReportData.recipients) return;
+
+    const printWindow = window.open('', '_blank');
+    if (!printWindow) {
+      alert('Pop-up terblokir. Harap izinkan pop-up untuk mencetak laporan PDF.');
+      return;
+    }
+
+    const todayStr = new Date().toLocaleDateString('id-ID', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const { month, period15, period1, summary, recipients } = monthlyReportData;
+    const monthLabel = formatMonthName(month);
+
+    const renderAdjDetail = (d) => {
+      if (!d) return '';
+      const parts = [];
+      if (d.bonus_amount > 0) parts.push(`<span style="color:#16a34a;">+${formatRupiah(d.bonus_amount)}</span>`);
+      if (d.deduction_amount > 0) parts.push(`<span style="color:#dc2626;">-${formatRupiah(d.deduction_amount)}</span>`);
+      if (d.mess_deduction > 0) parts.push(`<span style="color:#d97706;">Mess -${formatRupiah(d.mess_deduction)}</span>`);
+      return parts.length > 0 ? `<div style="font-size:7px;margin-top:1px;">${parts.join(' · ')}</div>` : '';
+    };
+
+    const renderStatusBadge = (d) => {
+      if (!d) return '<span style="color:#94a3b8;font-size:7.5px;">-</span>';
+      return d.status === 'Paid'
+        ? '<span style="display:inline-block;padding:0.5px 4px;border-radius:2px;font-size:7px;font-weight:700;background:#dcfce7;color:#15803d;">✓ Lunas</span>'
+        : '<span style="display:inline-block;padding:0.5px 4px;border-radius:2px;font-size:7px;font-weight:700;background:#fef3c7;color:#b45309;">⏳ Belum</span>';
+    };
+
+    const rowsHtml = recipients
+      .map((r, idx) => {
+        const overallBadge =
+          r.overall_status === 'Paid'
+            ? 'background:#dcfce7;color:#15803d;border:1px solid #bbf7d0;'
+            : r.overall_status === 'Partial'
+            ? 'background:#e0f2fe;color:#0369a1;border:1px solid #bae6fd;'
+            : 'background:#fef3c7;color:#b45309;border:1px solid #fde68a;';
+        const overallText =
+          r.overall_status === 'Paid'
+            ? '✓ Lunas Penuh'
+            : r.overall_status === 'Partial'
+            ? '◐ Sebagian'
+            : '⏳ Belum';
+
+        return `
+          <tr style="border-bottom: 1px solid #e2e8f0;">
+            <td style="text-align:center;padding:4.5px 4px;font-size:8px;color:#64748b;">${idx + 1}</td>
+            <td style="padding:4.5px 6px;font-size:8.5px;font-weight:700;color:#0f172a;">
+              ${r.recipient_name}
+              <span style="display:inline-block;margin-left:3px;padding:0.5px 3.5px;border-radius:2px;font-size:7px;font-weight:600;background:#f1f5f9;color:#475569;text-transform:uppercase;">${r.role}</span>
+            </td>
+            <td style="padding:4.5px 6px;font-size:8px;color:#334155;">
+              <strong>${r.bank_name || 'BCA'}</strong> ${r.bank_account_number || '-'}<br/>
+              <span style="font-size:7px;color:#64748b;">a/n ${r.bank_account_holder || r.recipient_name}</span>
+            </td>
+            <td style="text-align:right;padding:4.5px 6px;font-size:8.5px;">
+              ${r.tgl15 ? `<div style="font-weight:700;color:#0f172a;">${formatRupiah(r.tgl15.final_amount)}</div>${renderAdjDetail(r.tgl15)}<div>${renderStatusBadge(r.tgl15)}</div>` : '<span style="color:#94a3b8;">-</span>'}
+            </td>
+            <td style="text-align:right;padding:4.5px 6px;font-size:8.5px;">
+              ${r.tgl1 ? `<div style="font-weight:700;color:#0f172a;">${formatRupiah(r.tgl1.final_amount)}</div>${renderAdjDetail(r.tgl1)}<div>${renderStatusBadge(r.tgl1)}</div>` : '<span style="color:#94a3b8;">-</span>'}
+            </td>
+            <td style="text-align:right;padding:4.5px 6px;font-size:9px;font-weight:800;color:#0f172a;background:#f8fafc;">
+              ${formatRupiah(r.total_final)}
+            </td>
+            <td style="text-align:center;padding:4.5px 6px;">
+              <span style="display:inline-block;padding:1.5px 5px;border-radius:3px;font-size:7.5px;font-weight:700;text-transform:uppercase;${overallBadge}">
+                ${overallText}
+              </span>
+            </td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    const html = `
+      <html>
+        <head>
+          <title>Casper Signal — Laporan Gaji Akhir Bulan (${monthLabel})</title>
+          <style>
+            * { box-sizing: border-box; }
+            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1e293b; padding: 12px 16px; margin: 0; line-height: 1.3; }
+            .header-bar { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #0f172a; padding-bottom: 6px; margin-bottom: 8px; }
+            .title { font-size: 13.5px; font-weight: 800; color: #0f172a; text-transform: uppercase; margin: 0; }
+            .subtitle { font-size: 8.5px; color: #475569; margin-top: 2px; }
+            .meta { font-size: 8px; color: #475569; text-align: right; line-height: 1.35; }
+            .summary-bar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 6px 10px; margin-bottom: 8px; }
+            .summary-item { text-align: left; }
+            .summary-label { font-size: 7.5px; text-transform: uppercase; color: #64748b; font-weight: 700; }
+            .summary-value { font-size: 10.5px; font-weight: 800; color: #0f172a; margin-top: 1px; }
+            .summary-sub { font-size: 7.5px; color: #64748b; margin-top: 1px; }
+            table { width: 100%; border-collapse: collapse; margin-top: 2px; }
+            th { background: #f1f5f9; padding: 5px 6px; font-weight: 700; border-bottom: 1.5px solid #94a3b8; text-align: left; text-transform: uppercase; font-size: 7.5px; color: #334155; }
+            @media print {
+              @page { size: A4 portrait; margin: 8mm 10mm; }
+              body { padding: 0; margin: 0; }
+            }
+          </style>
+        </head>
+        <body>
+          <div class="header-bar">
+            <div>
+              <h1 class="title">Casper Signal — Laporan Gaji Akhir Bulan (${monthLabel})</h1>
+              <div class="subtitle">
+                Tgl 15: <strong>${period15 ? period15.title : 'Belum Ada'}</strong> &nbsp;|&nbsp;
+                Tgl 1: <strong>${period1 ? period1.title : 'Belum Ada'}</strong>
+              </div>
+            </div>
+            <div class="meta">
+              <strong>Tgl Cetak:</strong> ${todayStr}<br/>
+              <strong>Total Tim:</strong> ${summary.total_recipients} Orang (${summary.fully_paid_recipients} Lunas Penuh)
+            </div>
+          </div>
+
+          <div class="summary-bar">
+            <div class="summary-item">
+              <div class="summary-label">Total Gaji Tgl 15</div>
+              <div class="summary-value">${formatRupiah(summary.total_tgl15)}</div>
+              <div class="summary-sub">${summary.paid_count_tgl15}/${summary.count_tgl15} orang lunas</div>
+            </div>
+            <div class="summary-item">
+              <div class="summary-label">Total Gaji Tgl 1</div>
+              <div class="summary-value">${formatRupiah(summary.total_tgl1)}</div>
+              <div class="summary-sub">${summary.paid_count_tgl1}/${summary.count_tgl1} orang lunas</div>
+            </div>
+            <div class="summary-item">
+              <div class="summary-label" style="color:#4338ca;">Total Gaji 1 Bulan</div>
+              <div class="summary-value" style="color:#4338ca;">${formatRupiah(summary.grand_total)}</div>
+              <div class="summary-sub">Gabungan Tgl 15 + Tgl 1</div>
+            </div>
+            <div class="summary-item">
+              <div class="summary-label" style="color:#166534;">Realisasi Cair / Sisa</div>
+              <div class="summary-value" style="color:#166534;">${formatRupiah(summary.grand_paid)}</div>
+              <div class="summary-sub" style="color:${summary.grand_pending > 0 ? '#b45309' : '#166534'};">
+                ${summary.grand_pending > 0 ? `Sisa: ${formatRupiah(summary.grand_pending)}` : 'Semua Lunas ✓'}
+              </div>
+            </div>
+          </div>
+
+          <table>
+            <thead>
+              <tr>
+                <th style="text-align:center;width:22px;">No</th>
+                <th>Nama Anggota &amp; Role</th>
+                <th>Rekening Bank</th>
+                <th style="text-align:right;width:120px;">Gaji Tgl 15</th>
+                <th style="text-align:right;width:130px;">Gaji Tgl 1</th>
+                <th style="text-align:right;width:110px;background:#e2e8f0;">Total 1 Bulan</th>
+                <th style="text-align:center;width:85px;">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+            <tfoot>
+              <tr style="background:#f8fafc;font-weight:800;border-top:1.5px solid #0f172a;">
+                <td colspan="3" style="padding:5.5px 6px;font-size:8.5px;text-transform:uppercase;">TOTAL KESELURUHAN (${summary.total_recipients} ORANG)</td>
+                <td style="text-align:right;padding:5.5px 6px;font-size:8.5px;">${formatRupiah(summary.total_tgl15)}</td>
+                <td style="text-align:right;padding:5.5px 6px;font-size:8.5px;">${formatRupiah(summary.total_tgl1)}</td>
+                <td style="text-align:right;padding:5.5px 6px;font-size:9.5px;color:#0f172a;background:#e2e8f0;">${formatRupiah(summary.grand_total)}</td>
+                <td style="text-align:center;padding:5.5px 6px;font-size:7.5px;color:#166534;">
+                  ${summary.fully_paid_recipients}/${summary.total_recipients} Lunas
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+
+          <script>
+            window.onload = function() {
+              window.print();
+              setTimeout(function() { window.close(); }, 500);
+            };
+          </script>
+        </body>
+      </html>
+    `;
+
+    printWindow.document.write(html);
+    printWindow.document.close();
+  };
+
+  // ==========================================
+  // PRINT SLIP GAJI (HALF-A4 / 2 SLIPS PER PAGE FOR ENVELOPE + PT STAMP)
+  // ==========================================
+  const isRecipientMess = (r) => {
+    if (!r) return false;
+    if ((r.total_mess || 0) > 0) return true;
+    const prof = profiles.find(
+      (p) =>
+        (r.profile_id && p.id === r.profile_id) ||
+        String(p.name || '').trim().toLowerCase() === String(r.recipient_name || '').trim().toLowerCase()
+    );
+    return prof ? parseFloat(prof.default_mess_deduction || 0) > 0 : false;
+  };
+
+  const handlePrintHalfA4Slips = (targetRecipients, forcePaymentMode = 'auto') => {
+    if (!monthlyReportData || !targetRecipients || targetRecipients.length === 0) {
+      alert('Tidak ada penerima yang dipilih untuk dicetak slip gajinya.');
+      return;
+    }
+
+    const printWindow = window.open('', '_blank');
+    if (!printWindow) {
+      alert('Pop-up terblokir. Harap izinkan pop-up untuk mencetak slip gaji.');
+      return;
+    }
+
+    const todayStr = new Date().toLocaleDateString('id-ID', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    });
+
+    const monthLabel = formatMonthName(monthlyReportData.month);
+    const p15Title = monthlyReportData.period15?.title || 'Gaji Tgl 15';
+    const p1Title = monthlyReportData.period1?.title || 'Gaji Tgl 1';
+
+    const getWorkNotes = (r) => {
+      const notesList = [];
+      const n1 = r.tgl1?.notes?.trim();
+      const n15 = r.tgl15?.notes?.trim();
+      if (n1) notesList.push(n1);
+      if (n15 && n15 !== n1) notesList.push(`Tgl 15: ${n15}`);
+
+      let under4h = r.tgl1?.under4h_notes || r.tgl15?.under4h_notes || '';
+      if (!under4h && auditData?.auditResults) {
+        const auditStreamer = auditData.auditResults.find((s) => {
+          const sName = s.nama.toLowerCase();
+          const rName = String(r.recipient_name || '').toLowerCase();
+          return sName === rName || (rName.includes('key team') && sName.includes('teizza'));
+        });
+        if (auditStreamer?.under4hDates?.length > 0) {
+          under4h = auditStreamer.under4hDates.join(', ');
+        }
+      }
+      return { notesText: notesList.join(' • '), under4h };
+    };
+
+    const renderSlip = (r) => {
+      const isMess = forcePaymentMode === 'cash' ? true : (forcePaymentMode === 'transfer' ? false : isRecipientMess(r));
+      const d15 = r.tgl15;
+      const d1 = r.tgl1;
+      const { notesText, under4h } = getWorkNotes(r);
+
+      const hasBonus = (r.total_bonus || 0) > 0;
+      const hasDeduction = (r.total_deduction || 0) > 0;
+      const hasMess = (r.total_mess || 0) > 0;
+
+      const statusTag = (d) => {
+        if (!d) return '';
+        return d.status === 'Paid'
+          ? '<span style="font-size:7px;color:#15803d;font-weight:700;"> (Lunas)</span>'
+          : '<span style="font-size:7px;color:#b45309;font-weight:700;"> (Belum)</span>';
+      };
+
+      return `
+        <div class="slip">
+          <div class="slip-header">
+            <div>
+              <div class="company-name">CASPER SIGNAL GLOBAL ANALYST</div>
+              <div class="slip-title">SLIP GAJI BULANAN — ${monthLabel.toUpperCase()}</div>
+            </div>
+            <div style="text-align:right;">
+              <span class="pay-badge ${isMess ? 'pay-cash' : 'pay-tf'}">
+                ${isMess ? '💵 TUNAI / CASH (MESS)' : '🏦 TRANSFER BANK'}
+              </span>
+              <div class="slip-date">Tgl Cetak: ${todayStr}</div>
+            </div>
+          </div>
+
+          <div class="info-grid">
+            <div>
+              <span class="lbl">Nama Penerima</span>
+              <span class="val">: <strong>${r.recipient_name}</strong> <span class="role-tag">${r.role}</span></span>
+            </div>
+            <div>
+              <span class="lbl">${isMess ? 'Metode Bayar' : 'Rekening Tujuan'}</span>
+              <span class="val">: ${
+                isMess
+                  ? '<strong>Tunai / Cash (Penghuni Mess)</strong>'
+                  : `<strong>${r.bank_name || 'BCA'}</strong> ${r.bank_account_number || '-'} (a/n ${r.bank_account_holder || r.recipient_name})`
+              }</span>
+            </div>
+          </div>
+
+          <table class="slip-table">
+            <thead>
+              <tr>
+                <th style="width:34%;">Komponen Gaji</th>
+                <th style="text-align:right;width:22%;">Gaji Tgl 15</th>
+                <th style="text-align:right;width:22%;">Gaji Tgl 1</th>
+                <th style="text-align:right;width:22%;background:#e2e8f0;">Total 1 Bulan</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Gaji Pokok</td>
+                <td class="num">${d15 ? formatRupiah(d15.base_amount) : '-'}</td>
+                <td class="num">${d1 ? formatRupiah(d1.base_amount) : '-'}</td>
+                <td class="num bold">${formatRupiah(r.total_base)}</td>
+              </tr>
+              ${hasBonus ? `
+              <tr>
+                <td>Tambahan / Bonus</td>
+                <td class="num pos">${d15 && d15.bonus_amount > 0 ? `+${formatRupiah(d15.bonus_amount)}` : '-'}</td>
+                <td class="num pos">${d1 && d1.bonus_amount > 0 ? `+${formatRupiah(d1.bonus_amount)}` : '-'}</td>
+                <td class="num pos bold">+${formatRupiah(r.total_bonus)}</td>
+              </tr>
+              ` : ''}
+              ${hasDeduction ? `
+              <tr>
+                <td>Potongan / Denda / Kasbon</td>
+                <td class="num neg">${d15 && d15.deduction_amount > 0 ? `-${formatRupiah(d15.deduction_amount)}` : '-'}</td>
+                <td class="num neg">${d1 && d1.deduction_amount > 0 ? `-${formatRupiah(d1.deduction_amount)}` : '-'}</td>
+                <td class="num neg bold">-${formatRupiah(r.total_deduction)}</td>
+              </tr>
+              ` : ''}
+              ${hasMess ? `
+              <tr>
+                <td>Potongan Mess</td>
+                <td class="num warn">${d15 && d15.mess_deduction > 0 ? `-${formatRupiah(d15.mess_deduction)}` : '-'}</td>
+                <td class="num warn">${d1 && d1.mess_deduction > 0 ? `-${formatRupiah(d1.mess_deduction)}` : '-'}</td>
+                <td class="num warn bold">-${formatRupiah(r.total_mess)}</td>
+              </tr>
+              ` : ''}
+              <tr class="total-row">
+                <td>TOTAL GAJI DITERIMA</td>
+                <td class="num">${d15 ? `${formatRupiah(d15.final_amount)}${statusTag(d15)}` : '-'}</td>
+                <td class="num">${d1 ? `${formatRupiah(d1.final_amount)}${statusTag(d1)}` : '-'}</td>
+                <td class="num grand">${formatRupiah(r.total_final)}</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div class="work-notes">
+            <div><strong>Rincian Pekerjaan &amp; Keterangan:</strong> ${notesText || `${p15Title} & ${p1Title}`}</div>
+            ${under4h ? `<div style="margin-top:2px;color:#b45309;"><strong>Kurang Jam (&lt;4j):</strong> ${under4h}</div>` : ''}
+          </div>
+
+          <div class="sign-row">
+            <div class="sign-box">
+              <div class="sign-title">Diterima Oleh,</div>
+              <div class="sign-space"></div>
+              <div class="sign-line">${r.recipient_name}</div>
+              <div class="sign-sub">${r.role}</div>
+            </div>
+            <div class="stamp-box">
+              <div class="stamp-circle">STEMPEL<br/>PT</div>
+            </div>
+            <div class="sign-box">
+              <div class="sign-title">Disetujui / Finance,</div>
+              <div class="sign-space"></div>
+              <div class="sign-line">Finance Casper Signal</div>
+              <div class="sign-sub">Casper Signal Global Analyst</div>
+            </div>
+          </div>
+        </div>
+      `;
+    };
+
+    // Group into pairs: 2 slips per A4 portrait page
+    const pages = [];
+    for (let i = 0; i < targetRecipients.length; i += 2) {
+      const topSlip = renderSlip(targetRecipients[i]);
+      const bottomSlip = targetRecipients[i + 1] ? renderSlip(targetRecipients[i + 1]) : '';
+      pages.push(`
+        <div class="slip-page">
+          ${topSlip}
+          ${bottomSlip ? `<div class="cut-line"><span>✂ Potong di sini (Ukuran ½ A4 — Muat Amplop)</span></div>${bottomSlip}` : ''}
+        </div>
+      `);
+    }
+
+    const html = `
+      <html>
+        <head>
+          <title>Slip Gaji Bulanan — ${monthLabel} (${targetRecipients.length} Orang)</title>
+          <style>
+            * { box-sizing: border-box; }
+            body {
+              font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+              color: #0f172a;
+              margin: 0;
+              padding: 0;
+              background: #fff;
+            }
+            .slip-page {
+              width: 190mm;
+              margin: 0 auto;
+              padding: 2mm 0;
+              page-break-after: always;
+            }
+            .slip-page:last-child {
+              page-break-after: auto;
+            }
+            .slip {
+              height: 134mm;
+              border: 1.5px solid #0f172a;
+              border-radius: 6px;
+              padding: 5.5mm 6.5mm;
+              display: flex;
+              flex-direction: column;
+              justify-content: space-between;
+              background: #fff;
+            }
+            .cut-line {
+              height: 8mm;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              position: relative;
+            }
+            .cut-line::before {
+              content: "";
+              position: absolute;
+              left: 0;
+              right: 0;
+              top: 50%;
+              border-top: 1px dashed #94a3b8;
+            }
+            .cut-line span {
+              position: relative;
+              background: #fff;
+              padding: 0 8px;
+              font-size: 7.5px;
+              color: #64748b;
+              font-weight: 600;
+            }
+            .slip-header {
+              display: flex;
+              justify-content: space-between;
+              align-items: flex-start;
+              border-bottom: 2px solid #0f172a;
+              padding-bottom: 4px;
+              margin-bottom: 5px;
+            }
+            .company-name {
+              font-size: 11px;
+              font-weight: 900;
+              letter-spacing: 0.4px;
+              color: #0f172a;
+            }
+            .slip-title {
+              font-size: 8.5px;
+              font-weight: 700;
+              color: #4338ca;
+              margin-top: 1px;
+            }
+            .pay-badge {
+              display: inline-block;
+              padding: 2px 6px;
+              border-radius: 3px;
+              font-size: 7.5px;
+              font-weight: 800;
+              letter-spacing: 0.3px;
+            }
+            .pay-cash {
+              background: #fef3c7;
+              color: #92400e;
+              border: 1px solid #f59e0b;
+            }
+            .pay-tf {
+              background: #e0e7ff;
+              color: #3730a3;
+              border: 1px solid #818cf8;
+            }
+            .slip-date {
+              font-size: 7px;
+              color: #64748b;
+              margin-top: 2px;
+            }
+            .info-grid {
+              display: grid;
+              grid-template-columns: 1fr 1.25fr;
+              gap: 4px 10px;
+              font-size: 8.5px;
+              background: #f8fafc;
+              border: 1px solid #e2e8f0;
+              border-radius: 4px;
+              padding: 4px 7px;
+              margin-bottom: 5px;
+            }
+            .info-grid .lbl { color: #64748b; font-size: 7.5px; font-weight: 600; display: inline-block; min-width: 68px; }
+            .info-grid .val { color: #0f172a; }
+            .role-tag {
+              display: inline-block;
+              padding: 0.5px 4px;
+              border-radius: 2px;
+              font-size: 7px;
+              font-weight: 700;
+              background: #e2e8f0;
+              color: #334155;
+              text-transform: uppercase;
+              margin-left: 3px;
+            }
+            .slip-table {
+              width: 100%;
+              border-collapse: collapse;
+              font-size: 8.2px;
+              margin-bottom: 5px;
+            }
+            .slip-table th {
+              background: #f1f5f9;
+              padding: 3.5px 5px;
+              font-size: 7.3px;
+              text-transform: uppercase;
+              color: #334155;
+              border: 1px solid #cbd5e1;
+              text-align: left;
+            }
+            .slip-table td {
+              padding: 3.5px 5px;
+              border: 1px solid #e2e8f0;
+            }
+            .slip-table td.num { text-align: right; font-family: monospace; white-space: nowrap; }
+            .slip-table td.bold { font-weight: 700; }
+            .slip-table td.pos { color: #15803d; }
+            .slip-table td.neg { color: #b91c1c; }
+            .slip-table td.warn { color: #b45309; }
+            .slip-table tr.total-row td {
+              background: #f8fafc;
+              font-weight: 800;
+              border-top: 1.5px solid #0f172a;
+              border-bottom: 1.5px solid #0f172a;
+              font-size: 8.5px;
+            }
+            .slip-table tr.total-row td.grand {
+              background: #e0e7ff;
+              color: #1e1b4b;
+              font-size: 9.5px;
+            }
+            .work-notes {
+              font-size: 7.5px;
+              color: #334155;
+              background: #f8fafc;
+              border-left: 3px solid #4338ca;
+              padding: 4px 7px;
+              border-radius: 0 3px 3px 0;
+              line-height: 1.35;
+              margin-bottom: 5px;
+            }
+            .sign-row {
+              display: grid;
+              grid-template-columns: 1fr 0.85fr 1fr;
+              align-items: end;
+              gap: 8px;
+              margin-top: auto;
+              padding-top: 2px;
+            }
+            .sign-box { text-align: center; }
+            .sign-title { font-size: 7.5px; color: #475569; font-weight: 600; }
+            .sign-space { height: 15mm; }
+            .sign-line {
+              border-top: 1px solid #334155;
+              padding-top: 2px;
+              font-size: 8px;
+              font-weight: 800;
+              color: #0f172a;
+            }
+            .sign-sub { font-size: 7px; color: #64748b; }
+            .stamp-box {
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              height: 100%;
+            }
+            .stamp-circle {
+              width: 21mm;
+              height: 21mm;
+              border: 1px dashed #cbd5e1;
+              border-radius: 50%;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              text-align: center;
+              font-size: 6.5px;
+              font-weight: 700;
+              color: #cbd5e1;
+              letter-spacing: 0.5px;
+            }
+            @media print {
+              @page { size: A4 portrait; margin: 6mm 10mm; }
+              body { margin: 0; padding: 0; }
+            }
+          </style>
+        </head>
+        <body>
+          ${pages.join('')}
+          <script>
+            window.onload = function() {
+              window.print();
+              setTimeout(function() { window.close(); }, 600);
+            };
+          </script>
+        </body>
+      </html>
+    `;
+
+    printWindow.document.write(html);
+    printWindow.document.close();
+  };
+
   const handleExportCashPdf = () => {
     const printWindow = window.open('', '_blank');
     if (!printWindow) {
@@ -1163,6 +1825,8 @@ const Finance = () => {
       minute: '2-digit',
     });
 
+    const isFiltered = cashFilterType !== 'All' || Boolean(cashSearch && cashSearch.trim());
+
     const filteredTx = transactions.filter(t => {
       if (cashFilterType === 'Masuk' && t.tipe !== 'Masuk') return false;
       if (cashFilterType === 'Keluar' && t.tipe !== 'Keluar') return false;
@@ -1177,13 +1841,55 @@ const Finance = () => {
       return true;
     });
 
-    const totalMasukFiltered = filteredTx.filter(t => t.tipe === 'Masuk').reduce((a, b) => a + parseFloat(b.nominal || 0), 0);
-    const totalKeluarFiltered = filteredTx.filter(t => t.tipe === 'Keluar').reduce((a, b) => a + parseFloat(b.nominal || 0), 0);
+    // Sort chronologically (oldest -> newest) for standard balanced ledger (Buku Kas)
+    const chronoTx = [...filteredTx].sort((a, b) => {
+      const da = new Date(a.tanggal).getTime();
+      const db = new Date(b.tanggal).getTime();
+      if (da !== db) return da - db;
+      return (a.id || 0) - (b.id || 0);
+    });
+
+    const saldoAwal = parseFloat(cashSummary.saldo_awal || 0);
+    const periodMasuk = parseFloat(cashSummary.bulan_masuk || 0);
+    const periodKeluar = parseFloat(cashSummary.bulan_keluar || 0);
+    const periodNet = periodMasuk - periodKeluar;
+    const saldoAkhir = cashSummary.saldo_akhir !== undefined
+      ? parseFloat(cashSummary.saldo_akhir || 0)
+      : (saldoAwal + periodNet);
+
+    const totalMasukFiltered = chronoTx.filter(t => t.tipe === 'Masuk').reduce((a, b) => a + parseFloat(b.nominal || 0), 0);
+    const totalKeluarFiltered = chronoTx.filter(t => t.tipe === 'Keluar').reduce((a, b) => a + parseFloat(b.nominal || 0), 0);
     const netFlowFiltered = totalMasukFiltered - totalKeluarFiltered;
     const periodLabel = formatMonthName(cashMonth);
 
-    const rowsHtml = filteredTx.map((tx, idx) => {
+    let runningBalance = saldoAwal;
+
+    const openingRowHtml = !isFiltered
+      ? `
+        <tr style="background: #f8fafc; border-bottom: 1.5px solid #cbd5e1; font-weight: 700;">
+          <td style="text-align: center; padding: 5px 5px; font-size: 8px; color: #64748b;">-</td>
+          <td style="padding: 5px 6px; font-size: 8px; font-family: monospace; color: #475569;">Awal Periode</td>
+          <td style="text-align: center; padding: 5px 6px;">
+            <span style="display: inline-block; padding: 1px 5px; border-radius: 3px; font-size: 7.5px; font-weight: 700; text-transform: uppercase; background: #e0e7ff; color: #3730a3;">
+              SALDO AWAL
+            </span>
+          </td>
+          <td style="padding: 5px 6px; font-size: 8.5px; color: #0f172a;">Saldo Bawaan</td>
+          <td style="padding: 5px 6px; font-size: 8px; color: #475569;">
+            ${cashMonth === 'All' ? 'Saldo awal pembukuan kas' : `Sisa uang kas dari bulan sebelum ${periodLabel}`}
+          </td>
+          <td style="text-align: right; padding: 5px 6px; font-size: 8.5px; font-family: monospace; color: #64748b;">-</td>
+          <td style="text-align: right; padding: 5px 6px; font-size: 9px; font-weight: 800; font-family: monospace; color: #0f172a; background: #f1f5f9;">
+            ${formatRupiah(saldoAwal)}
+          </td>
+        </tr>
+      `
+      : '';
+
+    const rowsHtml = chronoTx.map((tx, idx) => {
       const isIncome = tx.tipe === 'Masuk';
+      const nom = parseFloat(tx.nominal || 0);
+      runningBalance += isIncome ? nom : -nom;
       const dateFormatted = new Date(tx.tanggal).toLocaleDateString('id-ID', {
         day: '2-digit',
         month: 'short',
@@ -1191,23 +1897,27 @@ const Finance = () => {
       });
       return `
         <tr style="border-bottom: 1px solid #e2e8f0;">
-          <td style="text-align: center; padding: 4.5px 5px; font-size: 8.5px; color: #64748b;">${idx + 1}</td>
-          <td style="padding: 4.5px 6px; font-size: 8.5px; font-family: monospace;">${dateFormatted}</td>
-          <td style="text-align: center; padding: 4.5px 6px;">
-            <span style="display: inline-block; padding: 1px 5px; border-radius: 3px; font-size: 8px; font-weight: 700; text-transform: uppercase; ${
+          <td style="text-align: center; padding: 4.5px 5px; font-size: 8px; color: #64748b;">${idx + 1}</td>
+          <td style="padding: 4.5px 6px; font-size: 8px; font-family: monospace; white-space: nowrap;">${dateFormatted}</td>
+          <td style="text-align: center; padding: 4.5px 6px; white-space: nowrap;">
+            <span style="display: inline-block; padding: 1px 5px; border-radius: 3px; font-size: 7.5px; font-weight: 700; text-transform: uppercase; ${
               isIncome 
                 ? 'background: #dcfce7; color: #166534;' 
                 : 'background: #fee2e2; color: #991b1b;'
             }">
-              ${isIncome ? '🟢 Kas Masuk' : '🔴 Pengeluaran'}
+              ${isIncome ? '🟢 Masuk' : '🔴 Keluar'}
             </span>
           </td>
-          <td style="padding: 4.5px 6px; font-size: 8.5px; font-weight: 700; color: #1e293b;">${tx.kategori}</td>
-          <td style="padding: 4.5px 6px; font-size: 8.5px; color: #334155;">${tx.keterangan || '-'}</td>
-          <td style="padding: 4.5px 6px; font-size: 8px; color: #64748b;">${tx.created_by || 'Admin'}</td>
-          <td style="text-align: right; padding: 4.5px 6px; font-size: 9px; font-weight: 700; font-family: monospace; color: ${isIncome ? '#166534' : '#991b1b'};">
-            ${isIncome ? '+' : '-'}${formatRupiah(tx.nominal)}
+          <td style="padding: 4.5px 6px; font-size: 8px; font-weight: 700; color: #1e293b;">${tx.kategori}</td>
+          <td style="padding: 4.5px 6px; font-size: 8px; color: #334155;">${tx.keterangan || '-'}</td>
+          <td style="text-align: right; padding: 4.5px 6px; font-size: 8.5px; font-weight: 700; font-family: monospace; white-space: nowrap; color: ${isIncome ? '#166534' : '#991b1b'};">
+            ${isIncome ? '+' : '-'}${formatRupiah(nom)}
           </td>
+          ${!isFiltered ? `
+            <td style="text-align: right; padding: 4.5px 6px; font-size: 8.5px; font-weight: 700; font-family: monospace; white-space: nowrap; color: ${runningBalance < 0 ? '#991b1b' : '#0f172a'}; background: #f8fafc;">
+              ${formatRupiah(runningBalance)}
+            </td>
+          ` : ''}
         </tr>
       `;
     }).join('');
@@ -1215,20 +1925,21 @@ const Finance = () => {
     const html = `
       <html>
         <head>
-          <title>Casper Signal — Laporan Uang Kas & Pengeluaran (${periodLabel})</title>
+          <title>Casper Signal — Laporan Buku Kas (${periodLabel})</title>
           <style>
             * { box-sizing: border-box; }
             body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1e293b; padding: 12px 16px; margin: 0; line-height: 1.3; }
             .header-bar { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #0f172a; padding-bottom: 6px; margin-bottom: 8px; }
             .title { font-size: 13px; font-weight: 800; color: #0f172a; text-transform: uppercase; margin: 0; }
             .subtitle { font-size: 8.5px; color: #64748b; margin-top: 1px; }
-            .meta { font-size: 8.5px; color: #475569; text-align: right; line-height: 1.35; }
+            .meta { font-size: 8px; color: #475569; text-align: right; line-height: 1.35; }
             .summary-bar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 4px; padding: 6px 10px; margin-bottom: 8px; }
             .summary-item { text-align: left; }
-            .summary-label { font-size: 7.5px; text-transform: uppercase; color: #64748b; font-weight: 700; }
+            .summary-label { font-size: 7px; text-transform: uppercase; color: #64748b; font-weight: 700; }
             .summary-value { font-size: 10.5px; font-weight: 800; color: #0f172a; margin-top: 1px; }
+            .summary-sub { font-size: 7px; color: #64748b; margin-top: 1px; }
             table { width: 100%; border-collapse: collapse; margin-top: 2px; }
-            th { background: #f1f5f9; padding: 4px 6px; font-weight: 700; border-bottom: 1.5px solid #94a3b8; text-align: left; text-transform: uppercase; font-size: 7.5px; color: #334155; }
+            th { background: #f1f5f9; padding: 4.5px 6px; font-weight: 700; border-bottom: 1.5px solid #94a3b8; text-align: left; text-transform: uppercase; font-size: 7.5px; color: #334155; }
             @media print {
               @page { size: A4 portrait; margin: 8mm 10mm; }
               body { padding: 0; margin: 0; }
@@ -1238,33 +1949,35 @@ const Finance = () => {
         <body>
           <div class="header-bar">
             <div>
-              <h1 class="title">Casper Signal — Laporan Uang Kas &amp; Pengeluaran</h1>
-              <div class="subtitle">Periode: <strong>${periodLabel}</strong> • Mutasi Petty Cash &amp; Pengeluaran Operasional</div>
+              <h1 class="title">Casper Signal — Laporan Buku Kas &amp; Pengeluaran</h1>
+              <div class="subtitle">Periode: <strong>${periodLabel}</strong> • Saldo Awal + Kas Masuk - Pengeluaran = Saldo Akhir (Sisa Uang Sebenarnya)</div>
             </div>
             <div class="meta">
               <strong>Tgl Cetak:</strong> ${todayStr}<br/>
-              <strong>Filter:</strong> ${cashFilterType === 'All' ? 'Semua Transaksi' : cashFilterType === 'Masuk' ? 'Hanya Kas Masuk' : 'Hanya Pengeluaran'} (${filteredTx.length} baris)
+              <strong>Filter:</strong> ${cashFilterType === 'All' ? 'Semua Transaksi' : cashFilterType === 'Masuk' ? 'Hanya Kas Masuk' : 'Hanya Pengeluaran'} (${chronoTx.length} baris)
             </div>
           </div>
 
           <div class="summary-bar">
             <div class="summary-item">
-              <div class="summary-label">Kas Masuk (${periodLabel})</div>
-              <div class="summary-value" style="color: #166534;">${formatRupiah(totalMasukFiltered)}</div>
+              <div class="summary-label">1. Saldo Awal (Sisa Bln Lalu)</div>
+              <div class="summary-value" style="color: #3730a3;">${formatRupiah(saldoAwal)}</div>
+              <div class="summary-sub">${cashMonth === 'All' ? 'Awal pembukuan' : `Bawaan sebelum ${periodLabel}`}</div>
             </div>
             <div class="summary-item">
-              <div class="summary-label">Pengeluaran (${periodLabel})</div>
-              <div class="summary-value" style="color: #991b1b;">${formatRupiah(totalKeluarFiltered)}</div>
+              <div class="summary-label">2. Kas Masuk (${periodLabel})</div>
+              <div class="summary-value" style="color: #166534;">+${formatRupiah(periodMasuk)}</div>
+              <div class="summary-sub">Total uang masuk periode ini</div>
             </div>
             <div class="summary-item">
-              <div class="summary-label">Arus Bersih (${periodLabel})</div>
-              <div class="summary-value" style="color: ${netFlowFiltered >= 0 ? '#166534' : '#991b1b'};">
-                ${netFlowFiltered >= 0 ? '+' : ''}${formatRupiah(netFlowFiltered)}
-              </div>
+              <div class="summary-label">3. Pengeluaran (${periodLabel})</div>
+              <div class="summary-value" style="color: #991b1b;">-${formatRupiah(periodKeluar)}</div>
+              <div class="summary-sub">Selisih bln ini: ${periodNet >= 0 ? '+' : ''}${formatRupiah(periodNet)}</div>
             </div>
-            <div class="summary-item">
-              <div class="summary-label">Saldo Akumulasi Kas</div>
-              <div class="summary-value" style="color: ${cashSummary.saldo_kas < 0 ? '#991b1b' : '#0f172a'};">${formatRupiah(cashSummary.saldo_kas)}</div>
+            <div class="summary-item" style="background: #eef2ff; padding: 3px 6px; border-radius: 3px; border: 1px solid #c7d2fe;">
+              <div class="summary-label" style="color: #312e81;">4. Saldo Akhir (Sisa Uang)</div>
+              <div class="summary-value" style="color: ${saldoAkhir < 0 ? '#991b1b' : '#0f172a'};">${formatRupiah(saldoAkhir)}</div>
+              <div class="summary-sub" style="color: #4338ca; font-weight: 600;">Sisa uang sebenarnya per akhir ${periodLabel}</div>
             </div>
           </div>
 
@@ -1272,34 +1985,61 @@ const Finance = () => {
             <thead>
               <tr>
                 <th style="text-align: center; width: 22px;">No</th>
-                <th style="width: 75px;">Tanggal</th>
-                <th style="text-align: center; width: 95px;">Tipe</th>
-                <th>Kategori</th>
+                <th style="width: 72px;">Tanggal</th>
+                <th style="text-align: center; width: 72px;">Tipe</th>
+                <th style="width: 95px;">Kategori</th>
                 <th>Keterangan</th>
-                <th style="width: 85px;">Pencatat</th>
-                <th style="text-align: right; width: 110px;">Nominal</th>
+                <th style="text-align: right; width: 100px;">Nominal</th>
+                ${!isFiltered ? '<th style="text-align: right; width: 105px; background: #e2e8f0;">Saldo</th>' : ''}
               </tr>
             </thead>
             <tbody>
-              ${filteredTx.length === 0 ? `
+              ${openingRowHtml}
+              ${chronoTx.length === 0 ? `
                 <tr>
-                  <td colspan="7" style="text-align: center; padding: 15px; color: #94a3b8; font-style: italic;">
+                  <td colspan="${isFiltered ? 6 : 7}" style="text-align: center; padding: 15px; color: #94a3b8; font-style: italic;">
                     Tidak ada catatan transaksi uang kas untuk periode ${periodLabel}.
                   </td>
                 </tr>
               ` : rowsHtml}
             </tbody>
             <tfoot>
-              <tr style="background: #f8fafc; font-weight: 800; border-top: 1.5px solid #0f172a;">
-                <td colspan="3" style="padding: 5px; font-size: 8.5px; text-transform: uppercase;">TOTAL PERIODE INI</td>
-                <td colspan="3" style="padding: 5px; font-size: 8px; color: #64748b;">
-                  Masuk: <strong style="color: #166534;">+${formatRupiah(totalMasukFiltered)}</strong> | 
-                  Keluar: <strong style="color: #991b1b;">-${formatRupiah(totalKeluarFiltered)}</strong>
-                </td>
-                <td style="text-align: right; padding: 5px; font-size: 9.5px; color: #0f172a; background: #e2e8f0;">
-                  ${formatRupiah(netFlowFiltered)}
-                </td>
-              </tr>
+              ${!isFiltered ? `
+                <tr style="background: #f8fafc; font-weight: 700; border-top: 1.5px solid #94a3b8;">
+                  <td colspan="5" style="padding: 5px 6px; font-size: 8px; color: #475569;">
+                    MUTASI ${periodLabel.toUpperCase()}:
+                    &nbsp;Masuk <strong style="color: #166534;">+${formatRupiah(totalMasukFiltered)}</strong>
+                    &nbsp;|&nbsp; Keluar <strong style="color: #991b1b;">-${formatRupiah(totalKeluarFiltered)}</strong>
+                    &nbsp;|&nbsp; Selisih <strong style="color: ${netFlowFiltered >= 0 ? '#166534' : '#991b1b'};">${netFlowFiltered >= 0 ? '+' : ''}${formatRupiah(netFlowFiltered)}</strong>
+                  </td>
+                  <td style="text-align: right; padding: 5px 6px; font-size: 8.5px; font-family: monospace; color: ${netFlowFiltered >= 0 ? '#166534' : '#991b1b'};">
+                    ${netFlowFiltered >= 0 ? '+' : ''}${formatRupiah(netFlowFiltered)}
+                  </td>
+                  <td style="text-align: right; padding: 5px 6px; font-size: 8px; color: #64748b; background: #f1f5f9;">Balance ✓</td>
+                </tr>
+                <tr style="background: #eef2ff; font-weight: 800; border-top: 1.5px solid #0f172a;">
+                  <td colspan="6" style="padding: 6px; font-size: 9px; text-transform: uppercase; color: #0f172a;">
+                    SALDO AKHIR / SISA UANG SEBENARNYA (${periodLabel.toUpperCase()})
+                    <span style="font-weight: 500; font-size: 7.5px; color: #475569; text-transform: none; margin-left: 6px;">
+                      (${formatRupiah(saldoAwal)} + ${formatRupiah(totalMasukFiltered)} - ${formatRupiah(totalKeluarFiltered)})
+                    </span>
+                  </td>
+                  <td style="text-align: right; padding: 6px; font-size: 10px; font-family: monospace; color: ${runningBalance < 0 ? '#991b1b' : '#0f172a'}; background: #c7d2fe;">
+                    ${formatRupiah(runningBalance)}
+                  </td>
+                </tr>
+              ` : `
+                <tr style="background: #f8fafc; font-weight: 800; border-top: 1.5px solid #0f172a;">
+                  <td colspan="5" style="padding: 5px 6px; font-size: 8.5px; text-transform: uppercase;">
+                    SUBTOTAL FILTER (${chronoTx.length} TRANSAKSI) —
+                    Masuk: <strong style="color: #166534;">+${formatRupiah(totalMasukFiltered)}</strong> |
+                    Keluar: <strong style="color: #991b1b;">-${formatRupiah(totalKeluarFiltered)}</strong>
+                  </td>
+                  <td style="text-align: right; padding: 5px 6px; font-size: 9.5px; font-family: monospace; color: #0f172a; background: #e2e8f0;">
+                    ${netFlowFiltered >= 0 ? '+' : ''}${formatRupiah(netFlowFiltered)}
+                  </td>
+                </tr>
+              `}
             </tfoot>
           </table>
 
@@ -1422,6 +2162,29 @@ const Finance = () => {
     }
   };
 
+  const fetchMonthlyPayrollReport = async (
+    targetMonth = monthlyReportMonth,
+    p15Override = monthlyPeriod15Override,
+    p1Override = monthlyPeriod1Override
+  ) => {
+    try {
+      setMonthlyReportLoading(true);
+      const params = {};
+      if (targetMonth) params.month = targetMonth;
+      if (p15Override) params.period15Id = p15Override;
+      if (p1Override) params.period1Id = p1Override;
+      const res = await api.get('/finance/periods/monthly-report', { params });
+      setMonthlyReportData(res.data);
+      if (!targetMonth && res.data?.month) {
+        setMonthlyReportMonth(res.data.month);
+      }
+    } catch (err) {
+      console.error('Error fetching monthly payroll report:', err);
+    } finally {
+      setMonthlyReportLoading(false);
+    }
+  };
+
   const fetchExcuseRequests = async () => {
     try {
       setExcuseLoading(true);
@@ -1493,6 +2256,12 @@ const Finance = () => {
       fetchPeriodDetail(selectedPeriodId);
     }
   }, [selectedPeriodId, isUnlocked]);
+
+  useEffect(() => {
+    if (isUnlocked && activeTab === 'payroll' && payrollViewMode === 'monthly') {
+      fetchMonthlyPayrollReport(monthlyReportMonth, monthlyPeriod15Override, monthlyPeriod1Override);
+    }
+  }, [isUnlocked, activeTab, payrollViewMode, monthlyReportMonth, monthlyPeriod15Override, monthlyPeriod1Override]);
 
   // ==========================================
   // CASH TRANSACTIONS HANDLERS
@@ -1840,7 +2609,7 @@ const Finance = () => {
             const shortDate = d.shortDate?.split(',').pop()?.trim() || d.shortDate || d.dateStr;
             const dur = d.rawLiveDuration !== undefined ? d.rawLiveDuration : (d.liveDuration || 0);
             const izin = d.statusIzin && d.statusIzin !== 'Normal' ? ` - ${d.statusIzin}` : '';
-            return `${shortDate} (${dur}h${izin})`;
+            return `${shortDate} (${formatDurationIndo(dur, true)}${izin})`;
           });
         if (under4h && under4h.length > 0) {
           under4hText = under4h.join(', ');
@@ -2303,7 +3072,7 @@ const Finance = () => {
                   Total Jam Live Valid
                 </span>
                 <div className="text-xl font-black text-indigo-400 tracking-tight">
-                  {auditData.auditResults.reduce((acc, s) => acc + (s.totalLiveDuration || 0), 0).toFixed(1)} Jam
+                  {formatDurationIndo(auditData.auditResults.reduce((acc, s) => acc + (s.totalLiveDuration || 0), 0), true)}
                 </div>
                 <div className="text-[10px] text-slate-500 mt-1">
                   Maksimal 4.0 Jam / Hari
@@ -2516,11 +3285,11 @@ const Finance = () => {
                           {/* Jam Live Valid */}
                           <td className="py-3.5 px-3 text-center">
                             <span className="font-black text-white text-sm">
-                              {s.totalLiveDuration}h
+                              {formatDurationIndo(s.totalLiveDuration, true)}
                             </span>
                             {s.totalRawLiveDuration > s.totalLiveDuration && (
-                              <div className="text-[9.5px] text-slate-500 font-mono" title="Total jam asli sebelum dibatasi max 4 jam per hari">
-                                (raw: {s.totalRawLiveDuration}h)
+                              <div className="text-[9.5px] text-slate-500 font-mono" title="Total durasi asli sebelum dibatasi max 4 jam per hari">
+                                (asli: {formatDurationIndo(s.totalRawLiveDuration, true)})
                               </div>
                             )}
                           </td>
@@ -2653,6 +3422,36 @@ const Finance = () => {
           ============================================================ */}
       {activeTab === 'payroll' && (
         <div className="space-y-6">
+          {/* Sub-mode Toggle: Per Periode vs Laporan Akhir Bulan (Tgl 15 + Tgl 1) */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex items-center bg-dark-panel border-2 border-black rounded-2xl p-1 shadow-inset-screen">
+              <button
+                onClick={() => setPayrollViewMode('period')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold transition-all ${
+                  payrollViewMode === 'period'
+                    ? 'bg-tactile-yellow text-black shadow-tactile-sm border border-black'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Wallet className="h-3.5 w-3.5" />
+                <span>Penggajian Per Periode</span>
+              </button>
+              <button
+                onClick={() => setPayrollViewMode('monthly')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold transition-all ${
+                  payrollViewMode === 'monthly'
+                    ? 'bg-indigo-600 text-white shadow-tactile-sm border border-black'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                <span>Laporan Akhir Bulan (Tgl 15 + Tgl 1)</span>
+              </button>
+            </div>
+          </div>
+
+          {payrollViewMode === 'period' && (
+            <>
           {/* Top Period Selector Bar */}
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-dark-card border-2 border-black rounded-2xl p-4 shadow-tactile-sm">
             <div className="flex items-center gap-3 flex-wrap">
@@ -3046,6 +3845,476 @@ const Finance = () => {
               </button>
             </div>
           )}
+            </>
+          )}
+
+          {/* ============================================================
+              MONTHLY COMBINED PAYROLL REPORT (TGL 15 + TGL 1)
+              ============================================================ */}
+          {payrollViewMode === 'monthly' && (
+            <div className="space-y-5">
+              {/* Filter & Period Pairing Bar */}
+              <div className="bg-dark-card border-2 border-black rounded-2xl p-4 shadow-tactile-sm space-y-3">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <label className="text-xs font-extrabold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
+                      <Calendar className="h-4 w-4 text-indigo-400" />
+                      <span>Bulan Laporan:</span>
+                    </label>
+                    <select
+                      value={monthlyReportMonth || monthlyReportData?.month || ''}
+                      onChange={(e) => {
+                        setMonthlyReportMonth(e.target.value);
+                        setMonthlyPeriod15Override('');
+                        setMonthlyPeriod1Override('');
+                      }}
+                      className="bg-dark-panel border-2 border-black rounded-xl px-4 py-2 text-xs font-bold text-white focus:outline-none focus:border-indigo-500 shadow-inset-screen min-w-[180px]"
+                    >
+                      {Array.from(
+                        new Set([
+                          ...(monthlyReportData?.availableMonths || []),
+                          ...periods
+                            .map((p) => (p.period_date ? String(p.period_date).slice(0, 7) : ''))
+                            .filter(Boolean),
+                          getCurrentMonthStr(),
+                        ])
+                      )
+                        .sort((a, b) => b.localeCompare(a))
+                        .map((m) => (
+                          <option key={m} value={m}>
+                            {formatMonthName(m)}
+                          </option>
+                        ))}
+                    </select>
+
+                    {/* Optional override for Tgl 15 & Tgl 1 periods */}
+                    <div className="flex items-center gap-2 flex-wrap text-[11px]">
+                      <span className="text-slate-500 font-bold">Tgl 15:</span>
+                      <select
+                        value={monthlyPeriod15Override || (monthlyReportData?.period15?.id ? String(monthlyReportData.period15.id) : 'none')}
+                        onChange={(e) => setMonthlyPeriod15Override(e.target.value)}
+                        className="bg-dark-panel border border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 focus:outline-none focus:border-indigo-500"
+                      >
+                        <option value="none">— Tidak Ada —</option>
+                        {periods
+                          .filter((p) => p.period_type === '15th')
+                          .map((p) => (
+                            <option key={p.id} value={String(p.id)}>
+                              {p.title}
+                            </option>
+                          ))}
+                      </select>
+
+                      <span className="text-slate-500 font-bold ml-1">Tgl 1:</span>
+                      <select
+                        value={monthlyPeriod1Override || (monthlyReportData?.period1?.id ? String(monthlyReportData.period1.id) : 'none')}
+                        onChange={(e) => setMonthlyPeriod1Override(e.target.value)}
+                        className="bg-dark-panel border border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 focus:outline-none focus:border-indigo-500"
+                      >
+                        <option value="none">— Tidak Ada —</option>
+                        {periods
+                          .filter((p) => p.period_type === '1st')
+                          .map((p) => (
+                            <option key={p.id} value={String(p.id)}>
+                              {p.title}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      onClick={() =>
+                        fetchMonthlyPayrollReport(
+                          monthlyReportMonth,
+                          monthlyPeriod15Override,
+                          monthlyPeriod1Override
+                        )
+                      }
+                      className="p-2 rounded-xl text-slate-300 bg-dark-panel border-2 border-black hover:text-white hover:bg-slate-800 shadow-tactile-sm transition-all"
+                      title="Muat Ulang Laporan"
+                    >
+                      <RefreshCw className={`h-4 w-4 ${monthlyReportLoading ? 'animate-spin' : ''}`} />
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        const list =
+                          selectedSlipKeys.length > 0
+                            ? (monthlyReportData?.recipients || []).filter((r) => selectedSlipKeys.includes(r.key))
+                            : (monthlyReportData?.recipients || []);
+                        handlePrintHalfA4Slips(list, 'auto');
+                      }}
+                      disabled={!monthlyReportData || !monthlyReportData.recipients?.length}
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold text-black bg-tactile-yellow border-2 border-black hover:bg-amber-400 shadow-tactile-sm transition-all disabled:opacity-40"
+                      title="Cetak Slip Gaji ukuran ½ A4 (2 slip per halaman, muat amplop + ruang stempel PT)"
+                    >
+                      <FileText className="h-4 w-4" />
+                      <span>
+                        Cetak Slip Gaji ½ A4 {selectedSlipKeys.length > 0 ? `(${selectedSlipKeys.length} Dipilih)` : '(Semua)'}
+                      </span>
+                    </button>
+
+                    <button
+                      onClick={handleExportMonthlyPayrollPdf}
+                      disabled={!monthlyReportData || !monthlyReportData.recipients?.length}
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold text-white bg-indigo-600 border-2 border-black hover:bg-indigo-500 shadow-tactile-sm transition-all disabled:opacity-40"
+                    >
+                      <Printer className="h-4 w-4" />
+                      <span>Rekap PDF Akhir Bulan</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {monthlyReportLoading && !monthlyReportData ? (
+                <div className="bg-dark-card border-2 border-black rounded-2xl p-12 text-center text-slate-400 text-xs font-bold">
+                  Memuat laporan gaji akhir bulan...
+                </div>
+              ) : monthlyReportData && monthlyReportData.recipients?.length > 0 ? (
+                <>
+                  {/* 4 Monthly KPI Cards */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="bg-dark-card border-2 border-black rounded-2xl p-4 shadow-tactile-sm">
+                      <span className="text-[10px] font-extrabold text-amber-400 uppercase tracking-wider block mb-1">
+                        Total Gaji Tgl 15 (Termin 1)
+                      </span>
+                      <div className="text-xl font-black text-white font-mono">
+                        {formatRupiah(monthlyReportData.summary.total_tgl15)}
+                      </div>
+                      <div className="text-[10px] text-slate-400 mt-1 flex items-center justify-between">
+                        <span>{monthlyReportData.period15 ? monthlyReportData.period15.title : 'Belum ada periode'}</span>
+                        <span className="font-bold text-emerald-400">
+                          {monthlyReportData.summary.paid_count_tgl15}/{monthlyReportData.summary.count_tgl15} Lunas
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="bg-dark-card border-2 border-black rounded-2xl p-4 shadow-tactile-sm">
+                      <span className="text-[10px] font-extrabold text-cyan-400 uppercase tracking-wider block mb-1">
+                        Total Gaji Tgl 1 (Termin 2)
+                      </span>
+                      <div className="text-xl font-black text-white font-mono">
+                        {formatRupiah(monthlyReportData.summary.total_tgl1)}
+                      </div>
+                      <div className="text-[10px] text-slate-400 mt-1 flex items-center justify-between">
+                        <span>{monthlyReportData.period1 ? monthlyReportData.period1.title : 'Belum ada periode'}</span>
+                        <span className="font-bold text-emerald-400">
+                          {monthlyReportData.summary.paid_count_tgl1}/{monthlyReportData.summary.count_tgl1} Lunas
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="bg-dark-card border-2 border-black rounded-2xl p-4 shadow-tactile-sm">
+                      <span className="text-[10px] font-extrabold text-indigo-400 uppercase tracking-wider block mb-1">
+                        Total Gaji 1 Bulan (Gabungan)
+                      </span>
+                      <div className="text-xl font-black text-indigo-300 font-mono">
+                        {formatRupiah(monthlyReportData.summary.grand_total)}
+                      </div>
+                      <div className="text-[10px] text-slate-400 mt-1">
+                        {monthlyReportData.summary.total_recipients} Penerima ({formatMonthName(monthlyReportData.month)})
+                      </div>
+                    </div>
+
+                    <div className="bg-dark-card border-2 border-black rounded-2xl p-4 shadow-tactile-sm">
+                      <span className="text-[10px] font-extrabold text-emerald-400 uppercase tracking-wider block mb-1">
+                        Realisasi Cair vs Sisa
+                      </span>
+                      <div className="text-xl font-black text-emerald-400 font-mono">
+                        {formatRupiah(monthlyReportData.summary.grand_paid)}
+                      </div>
+                      <div className="text-[10px] mt-1 font-bold">
+                        {monthlyReportData.summary.grand_pending > 0 ? (
+                          <span className="text-amber-400">
+                            Sisa Belum Dibayar: {formatRupiah(monthlyReportData.summary.grand_pending)}
+                          </span>
+                        ) : (
+                          <span className="text-emerald-400">
+                            ✓ Seluruh gaji bulan ini sudah lunas
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Combined Monthly Table */}
+                  <div className="bg-dark-card border-2 border-black rounded-2xl shadow-tactile-sm overflow-hidden">
+                    <div className="p-4 border-b-2 border-black flex flex-col md:flex-row md:items-center justify-between gap-3 bg-dark-panel">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="text-xs font-extrabold text-slate-200 uppercase tracking-wider flex items-center gap-2">
+                          <span>📊 Rekap Gaji Bulanan — {formatMonthName(monthlyReportData.month)}</span>
+                          <span className="px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-400 text-[10px]">
+                            {monthlyReportData.recipients.length} Orang
+                          </span>
+                        </h3>
+
+                        <div className="flex items-center bg-dark-card border-2 border-black rounded-xl p-0.5 shadow-inset-screen ml-1">
+                          {[
+                            { key: 'All', label: `Semua (${monthlyReportData.recipients.length})` },
+                            { key: 'Paid', label: `✓ Lunas (${monthlyReportData.summary.fully_paid_recipients})` },
+                            { key: 'Partial', label: `◐ Sebagian (${monthlyReportData.summary.partial_paid_recipients})` },
+                            { key: 'Pending', label: `⏳ Belum (${monthlyReportData.summary.pending_recipients})` },
+                          ].map((f) => (
+                            <button
+                              key={f.key}
+                              onClick={() => setMonthlyReportFilterStatus(f.key)}
+                              className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold transition-all ${
+                                monthlyReportFilterStatus === f.key
+                                  ? 'bg-tactile-yellow text-black shadow-tactile-sm'
+                                  : 'text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              {f.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          onClick={() => {
+                            const messKeys = (monthlyReportData?.recipients || [])
+                              .filter((r) => isRecipientMess(r))
+                              .map((r) => r.key);
+                            if (messKeys.length === 0) {
+                              alert('Belum ada penerima yang memiliki potongan mess. Silakan centang manual penerima Cash di tabel.');
+                              return;
+                            }
+                            setSelectedSlipKeys(messKeys);
+                          }}
+                          className="px-2.5 py-1.5 rounded-xl text-[10px] font-extrabold text-amber-300 bg-amber-950/40 border border-amber-500/40 hover:bg-amber-400 hover:text-black transition-all"
+                          title="Centang otomatis semua penerima yang tinggal di Mess (Cash)"
+                        >
+                          💵 Pilih Mess (Cash)
+                        </button>
+                        {selectedSlipKeys.length > 0 && (
+                          <button
+                            onClick={() => setSelectedSlipKeys([])}
+                            className="px-2 py-1.5 rounded-xl text-[10px] font-bold text-slate-400 bg-dark-card border border-slate-700 hover:text-white transition-all"
+                          >
+                            Reset ({selectedSlipKeys.length})
+                          </button>
+                        )}
+                        <div className="relative">
+                          <input
+                            type="text"
+                            placeholder="Cari nama / role / rekening..."
+                            value={monthlyReportSearch}
+                            onChange={(e) => setMonthlyReportSearch(e.target.value)}
+                            className="bg-dark-card border-2 border-black rounded-xl pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 shadow-inset-screen w-52"
+                          />
+                          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-500" />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs border-collapse">
+                        <thead>
+                          <tr className="border-b-2 border-black bg-dark-panel/80 text-slate-400 text-[10px] uppercase tracking-wider font-extrabold">
+                            <th className="py-3 px-3 text-center w-9">
+                              <input
+                                type="checkbox"
+                                checked={
+                                  monthlyReportData.recipients.length > 0 &&
+                                  selectedSlipKeys.length === monthlyReportData.recipients.length
+                                }
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setSelectedSlipKeys(monthlyReportData.recipients.map((r) => r.key));
+                                  } else {
+                                    setSelectedSlipKeys([]);
+                                  }
+                                }}
+                                title="Pilih Semua untuk Cetak Slip Gaji"
+                                className="accent-amber-400 cursor-pointer"
+                              />
+                            </th>
+                            <th className="py-3 px-4">Nama &amp; Role</th>
+                            <th className="py-3 px-4">Metode / Rekening</th>
+                            <th className="py-3 px-4 text-right text-amber-300">Gaji Tgl 15</th>
+                            <th className="py-3 px-4 text-right text-cyan-300">Gaji Tgl 1</th>
+                            <th className="py-3 px-4 text-right text-indigo-300 bg-indigo-950/20">Total 1 Bulan</th>
+                            <th className="py-3 px-4 text-center">Status Bulanan</th>
+                            <th className="py-3 px-3 text-center">Slip ½ A4</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800">
+                          {(() => {
+                            const filtered = monthlyReportData.recipients.filter((r) => {
+                              if (monthlyReportFilterStatus !== 'All' && r.overall_status !== monthlyReportFilterStatus) {
+                                return false;
+                              }
+                              if (monthlyReportSearch) {
+                                const q = monthlyReportSearch.toLowerCase();
+                                return (
+                                  r.recipient_name?.toLowerCase().includes(q) ||
+                                  r.role?.toLowerCase().includes(q) ||
+                                  r.bank_account_number?.toLowerCase().includes(q) ||
+                                  r.bank_name?.toLowerCase().includes(q)
+                                );
+                              }
+                              return true;
+                            });
+
+                            if (filtered.length === 0) {
+                              return (
+                                <tr>
+                                  <td colSpan="8" className="py-8 text-center text-slate-500">
+                                    Tidak ada data penerima yang cocok dengan filter.
+                                  </td>
+                                </tr>
+                              );
+                            }
+
+                            const renderTermCell = (termData) => {
+                              if (!termData) {
+                                return <span className="text-slate-600 font-mono">-</span>;
+                              }
+                              return (
+                                <div className="flex flex-col items-end gap-0.5">
+                                  <span className="font-mono font-bold text-white">
+                                    {formatRupiah(termData.final_amount)}
+                                  </span>
+                                  {(termData.bonus_amount > 0 || termData.deduction_amount > 0 || termData.mess_deduction > 0) && (
+                                    <div className="text-[10px] font-mono flex items-center gap-1.5 flex-wrap justify-end">
+                                      {termData.bonus_amount > 0 && (
+                                        <span className="text-emerald-400">+{formatRupiah(termData.bonus_amount)}</span>
+                                      )}
+                                      {termData.deduction_amount > 0 && (
+                                        <span className="text-rose-400">-{formatRupiah(termData.deduction_amount)}</span>
+                                      )}
+                                      {termData.mess_deduction > 0 && (
+                                        <span className="text-amber-400">Mess -{formatRupiah(termData.mess_deduction)}</span>
+                                      )}
+                                    </div>
+                                  )}
+                                  <span
+                                    className={`text-[9.5px] font-bold px-1.5 py-0.5 rounded ${
+                                      termData.status === 'Paid'
+                                        ? 'bg-emerald-500/15 text-emerald-400'
+                                        : 'bg-amber-500/15 text-amber-400'
+                                    }`}
+                                  >
+                                    {termData.status === 'Paid' ? '✓ Lunas' : '⏳ Belum'}
+                                  </span>
+                                </div>
+                              );
+                            };
+
+                            return filtered.map((r) => {
+                              const isChecked = selectedSlipKeys.includes(r.key);
+                              const messFlag = isRecipientMess(r);
+                              return (
+                              <tr key={r.key} className={`hover:bg-slate-800/30 transition-colors ${isChecked ? 'bg-amber-500/5' : ''}`}>
+                                <td className="py-3 px-3 text-center">
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={(e) => {
+                                      if (e.target.checked) {
+                                        setSelectedSlipKeys((prev) => [...prev, r.key]);
+                                      } else {
+                                        setSelectedSlipKeys((prev) => prev.filter((k) => k !== r.key));
+                                      }
+                                    }}
+                                    className="accent-amber-400 cursor-pointer"
+                                  />
+                                </td>
+                                <td className="py-3 px-4">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="font-extrabold text-white">{r.recipient_name}</span>
+                                    <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${getRoleBadgeClass(r.role)}`}>
+                                      {r.role}
+                                    </span>
+                                    {messFlag && (
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[9.5px] font-bold">
+                                        💵 Mess / Cash
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="py-3 px-4 text-slate-300">
+                                  <div className="font-mono text-[11px]">
+                                    <span className="font-bold text-white">{r.bank_name || 'BCA'}</span> {r.bank_account_number || '-'}
+                                  </div>
+                                  <div className="text-[10px] text-slate-500">a/n {r.bank_account_holder || r.recipient_name}</div>
+                                </td>
+                                <td className="py-3 px-4 text-right">{renderTermCell(r.tgl15)}</td>
+                                <td className="py-3 px-4 text-right">{renderTermCell(r.tgl1)}</td>
+                                <td className="py-3 px-4 text-right bg-indigo-950/15">
+                                  <span className="font-mono font-black text-sm text-indigo-300">
+                                    {formatRupiah(r.total_final)}
+                                  </span>
+                                </td>
+                                <td className="py-3 px-4 text-center whitespace-nowrap">
+                                  {r.overall_status === 'Paid' ? (
+                                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[10px] font-extrabold">
+                                      ✓ Lunas Penuh
+                                    </span>
+                                  ) : r.overall_status === 'Partial' ? (
+                                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-500/15 text-sky-400 border border-sky-500/30 text-[10px] font-extrabold">
+                                      ◐ Sebagian
+                                    </span>
+                                  ) : (
+                                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 text-[10px] font-extrabold">
+                                      ⏳ Belum Dibayar
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-3 px-3 text-center whitespace-nowrap">
+                                  <button
+                                    onClick={() => handlePrintHalfA4Slips([r], 'auto')}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-extrabold text-amber-300 bg-amber-950/40 border border-amber-500/30 hover:bg-amber-400 hover:text-black transition-all"
+                                    title={`Cetak Slip Gaji ½ A4 untuk ${r.recipient_name}`}
+                                  >
+                                    <Printer className="h-3 w-3" />
+                                    <span>Slip</span>
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                            });
+                          })()}
+                        </tbody>
+                        <tfoot>
+                          <tr className="border-t-2 border-black bg-dark-panel font-extrabold text-xs">
+                            <td colSpan="3" className="py-3.5 px-4 text-slate-200 uppercase">
+                              TOTAL KESELURUHAN ({monthlyReportData.summary.total_recipients} ORANG)
+                            </td>
+                            <td className="py-3.5 px-4 text-right font-mono text-amber-300">
+                              {formatRupiah(monthlyReportData.summary.total_tgl15)}
+                            </td>
+                            <td className="py-3.5 px-4 text-right font-mono text-cyan-300">
+                              {formatRupiah(monthlyReportData.summary.total_tgl1)}
+                            </td>
+                            <td className="py-3.5 px-4 text-right font-mono text-sm text-emerald-400 bg-indigo-950/25">
+                              {formatRupiah(monthlyReportData.summary.grand_total)}
+                            </td>
+                            <td colSpan="2" className="py-3.5 px-4 text-center text-[10px] text-emerald-400">
+                              {monthlyReportData.summary.fully_paid_recipients}/{monthlyReportData.summary.total_recipients} Lunas
+                            </td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="bg-dark-card border-2 border-black rounded-2xl p-12 text-center shadow-tactile-sm">
+                  <FileSpreadsheet className="h-12 w-12 text-slate-600 mx-auto mb-3" />
+                  <h3 className="text-base font-extrabold text-white uppercase mb-1">
+                    Belum Ada Data Gaji di Bulan Ini
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Pilih bulan lain atau buat periode gajian Tgl 15 / Tgl 1 terlebih dahulu di tab Penggajian Per Periode.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -3160,32 +4429,42 @@ const Finance = () => {
             </div>
           </div>
 
-          {/* Monthly Mini Stats Card Banner */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-dark-panel/60 border-2 border-black rounded-2xl p-4 shadow-inset-screen">
+          {/* Monthly Balanced Accounting Banner: Saldo Awal + Masuk - Keluar = Saldo Akhir */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-dark-panel/60 border-2 border-black rounded-2xl p-4 shadow-inset-screen">
             <div className="p-3 bg-dark-card border border-slate-800 rounded-xl">
-              <div className="text-[10px] uppercase font-bold text-slate-400">Periode Terpilih</div>
-              <div className="text-sm font-extrabold text-indigo-400 mt-0.5 truncate">
-                {formatMonthName(cashMonth)}
+              <div className="text-[10px] uppercase font-bold text-indigo-300">1. Saldo Awal (Sisa Bln Lalu)</div>
+              <div className="text-base font-black text-white font-mono mt-0.5">
+                {formatRupiah(cashSummary.saldo_awal || 0)}
+              </div>
+              <div className="text-[10px] text-slate-500 mt-0.5 truncate">
+                {cashMonth === 'All' ? 'Awal pembukuan' : `Bawaan sebelum ${formatMonthName(cashMonth)}`}
               </div>
             </div>
             <div className="p-3 bg-dark-card border border-slate-800 rounded-xl">
-              <div className="text-[10px] uppercase font-bold text-emerald-400">Kas Masuk Periode</div>
-              <div className="text-sm font-black text-emerald-400 mt-0.5">
-                +{formatRupiah(cashSummary.bulan_masuk)}
+              <div className="text-[10px] uppercase font-bold text-emerald-400">2. Kas Masuk ({formatMonthName(cashMonth)})</div>
+              <div className="text-base font-black text-emerald-400 font-mono mt-0.5">
+                +{formatRupiah(cashSummary.bulan_masuk || 0)}
               </div>
+              <div className="text-[10px] text-slate-500 mt-0.5">Total suntikan / kas masuk</div>
             </div>
             <div className="p-3 bg-dark-card border border-slate-800 rounded-xl">
-              <div className="text-[10px] uppercase font-bold text-rose-400">Pengeluaran Periode</div>
-              <div className="text-sm font-black text-rose-400 mt-0.5">
-                -{formatRupiah(cashSummary.bulan_keluar)}
+              <div className="text-[10px] uppercase font-bold text-rose-400">3. Pengeluaran ({formatMonthName(cashMonth)})</div>
+              <div className="text-base font-black text-rose-400 font-mono mt-0.5">
+                -{formatRupiah(cashSummary.bulan_keluar || 0)}
+              </div>
+              <div className="text-[10px] text-slate-400 mt-0.5 font-mono">
+                Selisih bln ini: {(cashSummary.bulan_saldo || 0) >= 0 ? '+' : ''}{formatRupiah(cashSummary.bulan_saldo || 0)}
               </div>
             </div>
-            <div className="p-3 bg-dark-card border border-slate-800 rounded-xl">
-              <div className="text-[10px] uppercase font-bold text-slate-400">Arus Bersih Periode</div>
-              <div className={`text-sm font-black mt-0.5 ${
-                (cashSummary.bulan_saldo || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+            <div className="p-3 bg-indigo-950/30 border border-indigo-500/40 rounded-xl">
+              <div className="text-[10px] uppercase font-extrabold text-indigo-300">4. Saldo Akhir (Sisa Uang)</div>
+              <div className={`text-base font-black font-mono mt-0.5 ${
+                (cashSummary.saldo_akhir ?? cashSummary.saldo_kas ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
               }`}>
-                {(cashSummary.bulan_saldo || 0) >= 0 ? '+' : ''}{formatRupiah(cashSummary.bulan_saldo || 0)}
+                {formatRupiah(cashSummary.saldo_akhir ?? cashSummary.saldo_kas ?? 0)}
+              </div>
+              <div className="text-[10px] text-indigo-300/80 mt-0.5">
+                Saldo Awal + Masuk - Keluar
               </div>
             </div>
           </div>
@@ -3210,6 +4489,9 @@ const Finance = () => {
                     <th className="py-3 px-4">Kategori</th>
                     <th className="py-3 px-4">Keterangan</th>
                     <th className="py-3 px-4 text-right">Nominal</th>
+                    {cashFilterType === 'All' && !cashSearch && (
+                      <th className="py-3 px-4 text-right text-indigo-300 bg-indigo-950/20">Saldo</th>
+                    )}
                     <th className="py-3 px-4">Dicatat Oleh</th>
                     <th className="py-3 px-4 text-center">Aksi</th>
                   </tr>
@@ -3217,16 +4499,34 @@ const Finance = () => {
                 <tbody className="divide-y divide-slate-800">
                   {transactions.length === 0 ? (
                     <tr>
-                      <td colSpan="7" className="text-center py-8 text-slate-500">
+                      <td colSpan={cashFilterType === 'All' && !cashSearch ? 8 : 7} className="text-center py-8 text-slate-500">
                         Belum ada catatan transaksi uang kas.
                       </td>
                     </tr>
-                  ) : (
-                    transactions.map((tx) => {
+                  ) : (() => {
+                    const showRunningBalance = cashFilterType === 'All' && !cashSearch;
+                    // Compute running balance chronologically so each row displays exact balance after that tx
+                    const balanceById = new Map();
+                    if (showRunningBalance) {
+                      let bal = parseFloat(cashSummary.saldo_awal || 0);
+                      const chrono = [...transactions].sort((a, b) => {
+                        const da = new Date(a.tanggal).getTime();
+                        const db = new Date(b.tanggal).getTime();
+                        if (da !== db) return da - db;
+                        return (a.id || 0) - (b.id || 0);
+                      });
+                      for (const t of chrono) {
+                        bal += t.tipe === 'Masuk' ? parseFloat(t.nominal || 0) : -parseFloat(t.nominal || 0);
+                        balanceById.set(t.id, bal);
+                      }
+                    }
+
+                    return transactions.map((tx) => {
                       const isIncome = tx.tipe === 'Masuk';
+                      const rowBal = balanceById.get(tx.id);
                       return (
                         <tr key={tx.id} className="hover:bg-slate-900/60 transition-all">
-                          <td className="py-3.5 px-4 font-mono text-slate-300">
+                          <td className="py-3.5 px-4 font-mono text-slate-300 whitespace-nowrap">
                             {new Date(tx.tanggal).toLocaleDateString('id-ID', {
                               day: '2-digit',
                               month: 'short',
@@ -3250,10 +4550,17 @@ const Finance = () => {
                           <td className="py-3.5 px-4 text-slate-300">
                             {tx.keterangan || '-'}
                           </td>
-                          <td className={`py-3.5 px-4 text-right font-mono font-bold text-sm ${isIncome ? 'text-emerald-400' : 'text-rose-400'
+                          <td className={`py-3.5 px-4 text-right font-mono font-bold text-sm whitespace-nowrap ${isIncome ? 'text-emerald-400' : 'text-rose-400'
                             }`}>
                             {isIncome ? '+' : '-'}{formatRupiah(tx.nominal)}
                           </td>
+                          {showRunningBalance && (
+                            <td className={`py-3.5 px-4 text-right font-mono font-bold text-xs whitespace-nowrap bg-indigo-950/10 ${
+                              rowBal < 0 ? 'text-rose-400' : 'text-indigo-200'
+                            }`}>
+                              {formatRupiah(rowBal)}
+                            </td>
+                          )}
                           <td className="py-3.5 px-4 text-slate-400 text-[11px]">
                             {tx.created_by || 'Admin'}
                           </td>
@@ -3277,8 +4584,8 @@ const Finance = () => {
                           </td>
                         </tr>
                       );
-                    })
-                  )}
+                    });
+                  })()}
                 </tbody>
               </table>
             </div>
@@ -4315,7 +5622,7 @@ const Finance = () => {
               <div className="flex flex-col">
                 <span className="text-[11px] text-indigo-400 mb-0.5">Total Jam Valid</span>
                 <span className="text-sm font-bold text-indigo-400 font-mono">
-                  {drilldownStreamer.totalLiveDuration} Jam (Max 4h/hr)
+                  {formatDurationIndo(drilldownStreamer.totalLiveDuration)} <span className="text-[10px] font-normal text-indigo-300/70">(Max 4j/hr)</span>
                 </span>
               </div>
               <div className="flex flex-col">
@@ -4375,10 +5682,10 @@ const Finance = () => {
                         <td className="py-2.5 px-3">
                           <div className="flex items-center gap-2 flex-wrap">
                             {day.rawLiveDuration > 0 ? (
-                              <span className="inline-flex items-center gap-1 font-medium text-xs text-white">
-                                <span>Live {day.rawLiveDuration} Jam</span>
-                                {day.rawLiveDuration > 4.0 && (
-                                  <span className="text-[10px] text-amber-400">(Kelebihan {day.rawLiveDuration - 4.0}h)</span>
+                              <span className="inline-flex items-center gap-1.5 font-medium text-xs text-white">
+                                <span>Live {formatDurationIndo(day.rawLiveDuration)}</span>
+                                {Math.round((day.rawLiveDuration - 4.0) * 60) > 0 && (
+                                  <span className="text-[10px] text-amber-400">(Kelebihan {formatDurationIndo(day.rawLiveDuration - 4.0, true)})</span>
                                 )}
                               </span>
                             ) : day.isSunday ? (
@@ -4453,13 +5760,13 @@ const Finance = () => {
                         </td>
 
                         {/* 3. Jam Valid */}
-                        <td className="py-2.5 px-3 text-center font-mono font-bold">
+                        <td className="py-2.5 px-3 text-center font-mono font-bold whitespace-nowrap">
                           {day.liveDuration > 0 ? (
-                            <span className="text-emerald-400">{day.liveDuration}h</span>
+                            <span className="text-emerald-400">{formatDurationIndo(day.liveDuration, true)}</span>
                           ) : day.isSunday ? (
                             <span className="text-slate-600">-</span>
                           ) : (
-                            <span className="text-slate-500">0h</span>
+                            <span className="text-slate-500">0j</span>
                           )}
                         </td>
 
@@ -4480,7 +5787,7 @@ const Finance = () => {
                             </span>
                           ) : day.liveDuration > 0 ? (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-950/40 text-amber-300 text-[11px] font-medium border border-amber-500/20">
-                              <span>⏱️ {day.liveDuration} Jam</span>
+                              <span>⏱️ {formatDurationIndo(day.liveDuration, true)}</span>
                             </span>
                           ) : day.isSunday ? (
                             <span className="text-slate-600 text-xs">Libur Minggu</span>

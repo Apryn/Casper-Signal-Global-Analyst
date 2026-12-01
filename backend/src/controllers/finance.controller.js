@@ -1,5 +1,6 @@
 import pool from '../config/db.js';
 import bcrypt from 'bcryptjs';
+import { formatDurationIndo } from '../services/telegram.service.js';
 
 // ============================================================
 // 1. PIN SECURITY CONTROLLERS
@@ -225,6 +226,225 @@ export const getPeriodDetail = async (req, res) => {
   } catch (err) {
     console.error('[Finance getPeriodDetail] Error:', err);
     res.status(500).json({ message: 'Gagal memuat rincian periode' });
+  }
+};
+
+export const getMonthlyPayrollReport = async (req, res) => {
+  try {
+    const { month, period15Id, period1Id } = req.query;
+
+    // Fetch all periods ordered newest first
+    const allPeriodsRes = await pool.query(`
+      SELECT 
+        p.*,
+        TO_CHAR(p.period_date, 'YYYY-MM') AS year_month,
+        COUNT(i.id)::int AS total_recipients,
+        COALESCE(SUM(i.final_amount), 0)::numeric AS calculated_total_amount,
+        COALESCE(SUM(CASE WHEN i.status = 'Paid' THEN i.final_amount ELSE 0 END), 0)::numeric AS calculated_paid_amount,
+        COUNT(CASE WHEN i.status = 'Paid' THEN 1 END)::int AS paid_recipients_count
+      FROM payroll_periods p
+      LEFT JOIN payroll_items i ON p.id = i.period_id
+      GROUP BY p.id
+      ORDER BY p.period_date DESC, p.id DESC
+    `);
+
+    const allPeriods = allPeriodsRes.rows;
+
+    // Resolve target month
+    const targetMonth =
+      month ||
+      (allPeriods.length > 0 ? allPeriods[0].year_month : new Date().toISOString().slice(0, 7));
+
+    // Resolve period 15th
+    let period15 = null;
+    if (period15Id === 'none') {
+      period15 = null;
+    } else if (period15Id) {
+      period15 = allPeriods.find((p) => String(p.id) === String(period15Id)) || null;
+    } else {
+      period15 =
+        allPeriods.find((p) => p.year_month === targetMonth && p.period_type === '15th') || null;
+    }
+
+    // Resolve period 1st
+    let period1 = null;
+    if (period1Id === 'none') {
+      period1 = null;
+    } else if (period1Id) {
+      period1 = allPeriods.find((p) => String(p.id) === String(period1Id)) || null;
+    } else {
+      period1 =
+        allPeriods.find((p) => p.year_month === targetMonth && p.period_type === '1st') || null;
+    }
+
+    // Fetch items for resolved periods
+    const [items15Res, items1Res] = await Promise.all([
+      period15
+        ? pool.query(
+            `SELECT * FROM payroll_items WHERE period_id = $1 ORDER BY role ASC, recipient_name ASC`,
+            [period15.id]
+          )
+        : Promise.resolve({ rows: [] }),
+      period1
+        ? pool.query(
+            `SELECT * FROM payroll_items WHERE period_id = $1 ORDER BY role ASC, recipient_name ASC`,
+            [period1.id]
+          )
+        : Promise.resolve({ rows: [] }),
+    ]);
+
+    const items15 = items15Res.rows;
+    const items1 = items1Res.rows;
+
+    // Merge recipients by profile_id or normalized name
+    const recipientMap = new Map();
+
+    const getKey = (item) =>
+      item.profile_id
+        ? `prof_${item.profile_id}`
+        : `name_${String(item.recipient_name || '').trim().toLowerCase()}`;
+
+    const ensureEntry = (item) => {
+      const key = getKey(item);
+      if (!recipientMap.has(key)) {
+        recipientMap.set(key, {
+          key,
+          profile_id: item.profile_id || null,
+          recipient_name: item.recipient_name,
+          role: item.role || 'Streamer',
+          bank_name: item.bank_name || 'BCA',
+          bank_account_number: item.bank_account_number || '',
+          bank_account_holder: item.bank_account_holder || item.recipient_name,
+          tgl15: null,
+          tgl1: null,
+        });
+      } else {
+        // Prefer latest non-empty bank details
+        const existing = recipientMap.get(key);
+        if (!existing.bank_account_number && item.bank_account_number) {
+          existing.bank_name = item.bank_name || existing.bank_name;
+          existing.bank_account_number = item.bank_account_number;
+          existing.bank_account_holder = item.bank_account_holder || existing.bank_account_holder;
+        }
+      }
+      return recipientMap.get(key);
+    };
+
+    const normalizeItem = (item) => ({
+      id: item.id,
+      base_amount: parseFloat(item.base_amount || 0),
+      bonus_amount: parseFloat(item.bonus_amount || 0),
+      deduction_amount: parseFloat(item.deduction_amount || 0),
+      mess_deduction: parseFloat(item.mess_deduction || 0),
+      final_amount: parseFloat(item.final_amount || 0),
+      status: item.status || 'Pending',
+      paid_at: item.paid_at || null,
+      notes: item.notes || '',
+      under4h_notes: item.under4h_notes || null,
+    });
+
+    for (const item of items15) {
+      const entry = ensureEntry(item);
+      entry.tgl15 = normalizeItem(item);
+    }
+
+    for (const item of items1) {
+      const entry = ensureEntry(item);
+      entry.tgl1 = normalizeItem(item);
+    }
+
+    const recipients = Array.from(recipientMap.values())
+      .map((r) => {
+        const d15 = r.tgl15;
+        const d1 = r.tgl1;
+        const totalBase = (d15?.base_amount || 0) + (d1?.base_amount || 0);
+        const totalBonus = (d15?.bonus_amount || 0) + (d1?.bonus_amount || 0);
+        const totalDeduction = (d15?.deduction_amount || 0) + (d1?.deduction_amount || 0);
+        const totalMess = (d15?.mess_deduction || 0) + (d1?.mess_deduction || 0);
+        const totalFinal = (d15?.final_amount || 0) + (d1?.final_amount || 0);
+
+        const paidAmount =
+          (d15?.status === 'Paid' ? d15.final_amount : 0) +
+          (d1?.status === 'Paid' ? d1.final_amount : 0);
+        const pendingAmount = Math.max(0, totalFinal - paidAmount);
+
+        const existingItems = [d15, d1].filter(Boolean);
+        const paidCount = existingItems.filter((x) => x.status === 'Paid').length;
+        let overallStatus = 'Pending';
+        if (existingItems.length > 0 && paidCount === existingItems.length) {
+          overallStatus = 'Paid';
+        } else if (paidCount > 0) {
+          overallStatus = 'Partial';
+        }
+
+        return {
+          ...r,
+          total_base: totalBase,
+          total_bonus: totalBonus,
+          total_deduction: totalDeduction,
+          total_mess: totalMess,
+          total_final: totalFinal,
+          paid_amount: paidAmount,
+          pending_amount: pendingAmount,
+          overall_status: overallStatus,
+        };
+      })
+      .sort((a, b) => {
+        const roleCmp = String(a.role || '').localeCompare(String(b.role || ''));
+        if (roleCmp !== 0) return roleCmp;
+        return String(a.recipient_name || '').localeCompare(String(b.recipient_name || ''));
+      });
+
+    const summary = {
+      total_recipients: recipients.length,
+      fully_paid_recipients: recipients.filter((r) => r.overall_status === 'Paid').length,
+      partial_paid_recipients: recipients.filter((r) => r.overall_status === 'Partial').length,
+      pending_recipients: recipients.filter((r) => r.overall_status === 'Pending').length,
+
+      total_tgl15: items15.reduce((s, i) => s + parseFloat(i.final_amount || 0), 0),
+      paid_tgl15: items15
+        .filter((i) => i.status === 'Paid')
+        .reduce((s, i) => s + parseFloat(i.final_amount || 0), 0),
+      pending_tgl15: items15
+        .filter((i) => i.status !== 'Paid')
+        .reduce((s, i) => s + parseFloat(i.final_amount || 0), 0),
+      count_tgl15: items15.length,
+      paid_count_tgl15: items15.filter((i) => i.status === 'Paid').length,
+
+      total_tgl1: items1.reduce((s, i) => s + parseFloat(i.final_amount || 0), 0),
+      paid_tgl1: items1
+        .filter((i) => i.status === 'Paid')
+        .reduce((s, i) => s + parseFloat(i.final_amount || 0), 0),
+      pending_tgl1: items1
+        .filter((i) => i.status !== 'Paid')
+        .reduce((s, i) => s + parseFloat(i.final_amount || 0), 0),
+      count_tgl1: items1.length,
+      paid_count_tgl1: items1.filter((i) => i.status === 'Paid').length,
+
+      total_base: recipients.reduce((s, r) => s + r.total_base, 0),
+      total_bonus: recipients.reduce((s, r) => s + r.total_bonus, 0),
+      total_deduction: recipients.reduce((s, r) => s + r.total_deduction, 0),
+      total_mess: recipients.reduce((s, r) => s + r.total_mess, 0),
+      grand_total: recipients.reduce((s, r) => s + r.total_final, 0),
+      grand_paid: recipients.reduce((s, r) => s + r.paid_amount, 0),
+      grand_pending: recipients.reduce((s, r) => s + r.pending_amount, 0),
+    };
+
+    const availableMonths = Array.from(
+      new Set(allPeriods.map((p) => p.year_month).filter(Boolean))
+    );
+
+    res.json({
+      month: targetMonth,
+      availableMonths,
+      period15,
+      period1,
+      summary,
+      recipients,
+    });
+  } catch (err) {
+    console.error('[Finance getMonthlyPayrollReport] Error:', err);
+    res.status(500).json({ message: 'Gagal memuat laporan gaji akhir bulan' });
   }
 };
 
@@ -603,7 +823,7 @@ export const syncAuditToPeriod = async (req, res) => {
         const targetHours = rules.maxDailyValidHours || 4.0;
         if (!isSunday && validHours < targetHours) {
           const dateFmt = formatShortDateIndo(d.dateStr);
-          const durStr = rawDuration > 0 ? `${parseFloat(rawDuration.toFixed(1))}h` : '0h';
+          const durStr = rawDuration > 0 ? formatDurationIndo(rawDuration, true) : '0j';
           const izinStr = rep?.status_izin && rep.status_izin !== 'Normal' ? ` - ${rep.status_izin}` : '';
           under4hDates.push(`${dateFmt} (${durStr}${izinStr})`);
         }
@@ -627,7 +847,7 @@ export const syncAuditToPeriod = async (req, res) => {
 
       // Build readable notes (Clean summary only, no clutter in table)
       const noteParts = [];
-      noteParts.push(`Live: ${totalValidLiveHours.toFixed(1)}h × Rp ${hourlyRate.toLocaleString('id-ID')}/h = Rp ${totalEarnedSalary.toLocaleString('id-ID')}`);
+      noteParts.push(`Live: ${formatDurationIndo(totalValidLiveHours, true)} × Rp ${hourlyRate.toLocaleString('id-ID')}/jam = Rp ${totalEarnedSalary.toLocaleString('id-ID')}`);
       if (signalCutAmount > 0) noteParts.push(`Potong Sinyal: -Rp ${signalCutAmount.toLocaleString('id-ID')} (${signalCutCount}x)`);
       if (customDeduction > 0) noteParts.push(`Kasbon/Potongan: -Rp ${customDeduction.toLocaleString('id-ID')}`);
       if (customBonus > 0) noteParts.push(`Bonus: +Rp ${customBonus.toLocaleString('id-ID')}`);
@@ -758,24 +978,46 @@ export const getCashSummary = async (req, res) => {
       FROM cash_transactions
     `);
 
-    // Target month for monthly metrics
-    let targetMonth = month;
-    if (!targetMonth || targetMonth === 'All') {
-      const now = new Date();
-      targetMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const totalMasukAll = parseFloat(summaryRes.rows[0].total_masuk || 0);
+    const totalKeluarAll = parseFloat(summaryRes.rows[0].total_keluar || 0);
+    const saldoKasAll = parseFloat(summaryRes.rows[0].saldo_kas || 0);
+
+    // Determine period metrics (All vs specific YYYY-MM)
+    let saldoAwal = 0;
+    let bulanMasuk = totalMasukAll;
+    let bulanKeluar = totalKeluarAll;
+    let selectedMonth = month || 'All';
+
+    if (month && month !== 'All' && /^\d{4}-\d{2}$/.test(month)) {
+      const [tYear, tMonth] = month.split('-').map(n => parseInt(n, 10));
+      const startOfMonth = new Date(Date.UTC(tYear, tMonth - 1, 1)).toISOString().split('T')[0];
+      const endOfMonth = new Date(Date.UTC(tYear, tMonth, 0)).toISOString().split('T')[0];
+
+      const [openingRes, monthRes] = await Promise.all([
+        pool.query(`
+          SELECT (
+            COALESCE(SUM(CASE WHEN tipe = 'Masuk' THEN nominal ELSE 0 END), 0) -
+            COALESCE(SUM(CASE WHEN tipe = 'Keluar' THEN nominal ELSE 0 END), 0)
+          )::numeric as saldo_awal
+          FROM cash_transactions
+          WHERE tanggal < $1
+        `, [startOfMonth]),
+        pool.query(`
+          SELECT 
+            COALESCE(SUM(CASE WHEN tipe = 'Masuk' THEN nominal ELSE 0 END), 0)::numeric as bulan_masuk,
+            COALESCE(SUM(CASE WHEN tipe = 'Keluar' THEN nominal ELSE 0 END), 0)::numeric as bulan_keluar
+          FROM cash_transactions
+          WHERE tanggal BETWEEN $1 AND $2
+        `, [startOfMonth, endOfMonth]),
+      ]);
+
+      saldoAwal = parseFloat(openingRes.rows[0].saldo_awal || 0);
+      bulanMasuk = parseFloat(monthRes.rows[0].bulan_masuk || 0);
+      bulanKeluar = parseFloat(monthRes.rows[0].bulan_keluar || 0);
     }
 
-    const [tYear, tMonth] = targetMonth.split('-').map(n => parseInt(n, 10));
-    const startOfMonth = new Date(Date.UTC(tYear, tMonth - 1, 1)).toISOString().split('T')[0];
-    const endOfMonth = new Date(Date.UTC(tYear, tMonth, 0)).toISOString().split('T')[0];
-
-    const monthRes = await pool.query(`
-      SELECT 
-        COALESCE(SUM(CASE WHEN tipe = 'Masuk' THEN nominal ELSE 0 END), 0)::numeric as bulan_masuk,
-        COALESCE(SUM(CASE WHEN tipe = 'Keluar' THEN nominal ELSE 0 END), 0)::numeric as bulan_keluar
-      FROM cash_transactions
-      WHERE tanggal BETWEEN $1 AND $2
-    `, [startOfMonth, endOfMonth]);
+    const bulanSaldo = bulanMasuk - bulanKeluar;
+    const saldoAkhir = saldoAwal + bulanSaldo;
 
     // Also calculate total paid payroll for reference
     const totalPayrollRes = await pool.query(`
@@ -785,13 +1027,15 @@ export const getCashSummary = async (req, res) => {
     `);
 
     res.json({
-      total_masuk: summaryRes.rows[0].total_masuk,
-      total_keluar: summaryRes.rows[0].total_keluar,
-      saldo_kas: summaryRes.rows[0].saldo_kas,
-      selected_month: targetMonth,
-      bulan_masuk: monthRes.rows[0].bulan_masuk,
-      bulan_keluar: monthRes.rows[0].bulan_keluar,
-      bulan_saldo: parseFloat(monthRes.rows[0].bulan_masuk) - parseFloat(monthRes.rows[0].bulan_keluar),
+      total_masuk: totalMasukAll,
+      total_keluar: totalKeluarAll,
+      saldo_kas: saldoKasAll,
+      selected_month: selectedMonth,
+      saldo_awal: saldoAwal,
+      bulan_masuk: bulanMasuk,
+      bulan_keluar: bulanKeluar,
+      bulan_saldo: bulanSaldo,
+      saldo_akhir: saldoAkhir,
       total_payroll_paid: totalPayrollRes.rows[0].total_payroll_paid
     });
   } catch (err) {
@@ -1137,7 +1381,7 @@ export const getPenaltyAudit = async (req, res) => {
         const targetHours = rules.maxDailyValidHours || 4.0;
         if (!isSunday && validHours < targetHours) {
           const dateFmt = formatShortDateIndo(d.dateStr);
-          const durStr = rawDuration > 0 ? `${parseFloat(rawDuration.toFixed(1))}h` : '0h';
+          const durStr = rawDuration > 0 ? formatDurationIndo(rawDuration, true) : '0j';
           const izinStr = rep?.status_izin && rep.status_izin !== 'Normal' ? ` - ${rep.status_izin}` : '';
           under4hDates.push(`${dateFmt} (${durStr}${izinStr})`);
         }
@@ -1222,7 +1466,7 @@ export const getPenaltyAudit = async (req, res) => {
           absentPenalty: 0,
           totalDayPenalty: 0,
           statusLabel: rawDuration > 0 
-            ? (rawDuration > 4.0 ? `Live ${rawDuration}h (Dihitung 4.0h)` : `Live ${rawDuration}h`)
+            ? (rawDuration > 4.0 ? `Live ${formatDurationIndo(rawDuration, true)} (Dihitung 4j)` : `Live ${formatDurationIndo(rawDuration, true)}`)
             : (isSunday ? 'Libur Minggu' : (isExcused ? 'Izin' : 'Tidak Live')),
           statusColor: rawDuration >= 4.0 ? 'green' : (rawDuration > 0 ? 'cyan' : (isSunday ? 'amber' : 'slate'))
         };
@@ -1472,7 +1716,7 @@ export const updateDailyLiveDuration = async (req, res) => {
 
     res.json({
       success: true,
-      message: `Durasi live tgl ${tanggal} berhasil diubah menjadi ${duration} jam`,
+      message: `Durasi live tgl ${tanggal} berhasil diubah menjadi ${formatDurationIndo(duration)}`,
       live_duration: duration
     });
   } catch (err) {

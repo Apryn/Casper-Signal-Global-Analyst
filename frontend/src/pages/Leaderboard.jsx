@@ -82,7 +82,7 @@ const Leaderboard = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-bold text-white tracking-wide">Streamer Scoring Leaderboard</h2>
-          <p className="text-sm text-gray-400">Automatic evaluations weighted by: FTD (40%), Reg (25%), Content (20%), Live (15%).</p>
+          <p className="text-sm text-gray-400">Penilaian proporsional (skala 0–100) relatif terhadap performa tertinggi: FTD (50%), Reg (20%), Content (15%), Live (15%).</p>
         </div>
 
         <div className="flex items-center gap-2 px-3 py-2 bg-slate-900/60 rounded-xl border border-dark-border self-start sm:self-center">

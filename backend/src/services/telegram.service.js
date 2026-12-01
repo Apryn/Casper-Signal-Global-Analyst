@@ -372,64 +372,147 @@ const extractUploads = (text) => {
 };
 
 // ============================================================
-// STEP 5: Extract live duration (hours / sessions)
+// DURATION HELPERS (Hours & Minutes)
 // ============================================================
-const extractLive = (rawText) => {
+
+/**
+ * Format decimal hours into human-readable Indonesian duration.
+ * e.g. 4.3 -> "4 Jam 18 Menit", 0.55 -> "33 Menit", 4 -> "4 Jam", 0 -> "0 Jam"
+ */
+export const formatDurationIndo = (decimalHours, compact = false) => {
+  const totalMinutes = Math.round((parseFloat(decimalHours) || 0) * 60);
+  if (totalMinutes <= 0) return compact ? '0j' : '0 Jam';
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  if (compact) {
+    if (h > 0 && m > 0) return `${h}j ${m}m`;
+    if (h > 0) return `${h}j`;
+    return `${m}m`;
+  }
+  if (h > 0 && m > 0) return `${h} Jam ${m} Menit`;
+  if (h > 0) return `${h} Jam`;
+  return `${m} Menit`;
+};
+
+/**
+ * Parse a single duration phrase containing hours and/or minutes into decimal hours (2 decimal places).
+ * Supports:
+ *   - "4 jam 18 menit", "2 jam 37 mnt", "2j 30m", "2 jam lebih 15 menit"
+ *   - "33 menit", "47 menit (akun diban)", "90 mnt", "45m"
+ *   - "3,5 jam", "4.24 jam", "4 jam", "4j"
+ *   - Bare numbers when allowBareNumber=true: "4", "3,5", "2.5 (izin)"
+ */
+export const parseDurationText = (rawStr, { allowBareNumber = false } = {}) => {
+  if (!rawStr || typeof rawStr !== 'string') return 0;
+  const str = rawStr.trim();
+  if (!str) return 0;
+
+  // 1. Combined hours + minutes: "4 jam 18 menit", "2j 30m", "2 jam lebih 15 mnt", "2 jam + 30 menit"
+  const jamMenit = str.match(/(\d+(?:[.,]\d+)?)\s*(?:jam|j)\b[\s,+]*(?:lebih\s+)?(\d+(?:[.,]\d+)?)\s*(?:menit|mnt|min|m)\b/i);
+  if (jamMenit) {
+    const h = parseFloat(jamMenit[1].replace(',', '.'));
+    const m = parseFloat(jamMenit[2].replace(',', '.'));
+    return parseFloat((h + m / 60).toFixed(2));
+  }
+
+  // 2. Hours only (integer or decimal): "4 jam", "3,5 jam", "4.24 jam", "2j"
+  const jamOnly = str.match(/(\d+(?:[.,]\d+)?)\s*(?:jam|j)\b/i);
+  if (jamOnly) {
+    return parseFloat(parseFloat(jamOnly[1].replace(',', '.')).toFixed(2));
+  }
+
+  // 3. Minutes only: "33 menit", "47 menit (akun diban)", "90 mnt", "45m"
+  const menitOnly = str.match(/(\d+(?:[.,]\d+)?)\s*(?:menit|mnt|min|m)\b/i);
+  if (menitOnly) {
+    const m = parseFloat(menitOnly[1].replace(',', '.'));
+    return parseFloat((m / 60).toFixed(2));
+  }
+
+  // 4. Bare number (only when allowed, e.g. right after "LIVE:" or on a line inside LIVE block)
+  if (allowBareNumber) {
+    const bare = str.match(/^(\d+(?:[.,]\d+)?)(?:\s*(?:\(.*\)|$))/);
+    if (bare) {
+      return parseFloat(parseFloat(bare[1].replace(',', '.')).toFixed(2));
+    }
+  }
+
+  return 0;
+};
+
+// ============================================================
+// STEP 5: Extract live duration (hours / minutes / sessions)
+// ============================================================
+export const extractLive = (rawText) => {
   // If a line has both live and compensation like "Live: 4 Jam + 2 Jam (Kompensasi tgl 15)"
   // or multi-line "4 jam \n 2 jam (Kompensasi tgl 15)", we strip out compensation lines
   const lines = rawText.split('\n').map(l => {
     if (/kompen(?:sasi)?|ganti\s*jam/i.test(l)) {
-      const beforePlus = l.split(/\+|kompen/i)[0];
-      return beforePlus.trim();
+      // If same line has "Live: 4 Jam + 2 Jam (Kompensasi tgl 15)", keep only part before "+"
+      if (l.includes('+')) {
+        return l.split('+')[0].trim();
+      }
+      // Otherwise the whole line is a compensation line (e.g. "1 jam 30 menit (Kompensasi tgl 15)")
+      return '';
     }
     return l;
   });
 
   const text = lines.join('\n');
 
-  // A: Detailed sessions with parentheses: e.g. "Jam 09:00 (1.5 jam)" or "Jam 14:00 (2 jam)"
-  const parenthesizedJams = [...text.matchAll(/\(\s*(\d+(?:[.,]\d+)?)\s*jam\s*\)/gi)];
-  if (parenthesizedJams.length > 0) {
-    const total = parenthesizedJams.reduce((sum, match) => {
-      return sum + parseFloat(match[1].replace(',', '.'));
+  // A: Detailed sessions with parentheses: e.g. "Jam 09:00 (1.5 jam)", "Jam 14:00 (1 jam 30 menit)", "(45 menit)"
+  const parenthesizedDurs = [...text.matchAll(/\(\s*([^)]*?(?:jam|menit|mnt|min)\b[^)]*)\)/gi)];
+  if (parenthesizedDurs.length > 0) {
+    const total = parenthesizedDurs.reduce((sum, match) => {
+      return sum + parseDurationText(match[1]);
     }, 0);
-    return parseFloat(total.toFixed(2));
+    if (total > 0) return parseFloat(total.toFixed(2));
   }
 
-  // B1: Single-line "LIVE : 5 JAM" or "LIVE: jam 4,5 jam" or "Live: 4" or "SESI LIVE: 4"
-  const liveJamSameLine = text.match(/\b(?:SESI\s+)?LIVE\s*:[ \t]*(?:jam\s+)?(\d+(?:[.,]\d+)?)(?:[ \t]*jam)?(?:\s|$)/i);
-  if (liveJamSameLine) {
-    return parseFloat(parseFloat(liveJamSameLine[1].replace(',', '.')).toFixed(2));
+  // B1: Single-line "LIVE : 5 JAM", "LIVE: 4 jam 18 menit", "LIVE: 33 menit", "LIVE: jam 4,5 jam", "Live: 4"
+  const liveSameLineMatch = text.match(/\b(?:SESI\s+)?LIVE\s*:[ \t]*([^\n]+)/i);
+  if (liveSameLineMatch) {
+    const afterColon = liveSameLineMatch[1].trim().replace(/^jam\s+/i, '');
+    const parsed = parseDurationText(afterColon, { allowBareNumber: true });
+    if (parsed > 0) return parsed;
   }
 
-  // B2: Multi-line LIVE block: "LIVE:" or "SESI LIVE" followed by newline and then lines with "X jam" or "jam X jam" or bare number "X"
-  const liveBlockMatch = text.match(/\b(?:SESI\s+)?LIVE\s*:?\s*\n([\s\S]*?)(?=\n[A-Z]{2,}\s*:|$)/i);
+  // B2: Multi-line LIVE block: "LIVE:" or "SESI LIVE" followed by newline and lines with hours/minutes/numbers
+  const liveBlockMatch = text.match(/\b(?:SESI\s+)?LIVE\s*:?\s*\n([\s\S]*?)(?=\n\s*(?:CHAT|REGISTRASI|FTD|TTD|UPLOAD|TOTAL|[A-Z]{2,}\s*:)|$)/i);
   if (liveBlockMatch) {
     const blockLines = liveBlockMatch[1].split('\n');
     let total = 0;
     for (const bl of blockLines) {
-      const cleanBl = bl.trim().replace(/^jam\s+/i, '');
-      const m = cleanBl.match(/^(\d+(?:[.,]\d+)?)(?:\s*jam.*)?$/i);
-      if (m) total += parseFloat(m[1].replace(',', '.'));
+      const cleanBl = bl
+        .trim()
+        .replace(/^[-*•]+\s*/, '')
+        .replace(/^sesi\s*\d+\s*[:.-]?\s*/i, '')
+        .replace(/^jam\s+(?=\d)/i, '');
+      if (!cleanBl) continue;
+      // Stop if we hit another report field line like "Chat : 4"
+      if (/^(?:chat|registrasi|ftd|ttd|upload|tiktok|youtube|instagram|facebook)\b/i.test(cleanBl)) break;
+      const dur = parseDurationText(cleanBl, { allowBareNumber: true });
+      if (dur > 0) total += dur;
     }
     if (total > 0) return parseFloat(total.toFixed(2));
   }
 
-  // C: "YouTube : 6 jam" or "YouTube : 5 jam" inside SESI LIVE block
-  const ytJam = text.match(/YouTube\s*:\s*(\d+(?:[.,]\d+)?)\s*jam/i);
-  if (ytJam) return parseFloat(parseFloat(ytJam[1].replace(',', '.')).toFixed(2));
+  // C: "YouTube : 6 jam" or "YouTube : 4 jam 30 menit" inside SESI LIVE block
+  const ytLine = text.match(/YouTube\s*:[ \t]*([^\n]+)/i);
+  if (ytLine) {
+    const dur = parseDurationText(ytLine[1]);
+    if (dur > 0) return dur;
+  }
 
-  // D: "Total live : 3 jam" or "Total live : 3"
-  const totalJam = text.match(/Total\s+live\s*:\s*(\d+(?:[.,]\d+)?)(?:\s*jam)?/i);
-  if (totalJam) return parseFloat(parseFloat(totalJam[1].replace(',', '.')).toFixed(2));
+  // D: "Total live : 3 jam 15 menit", "Total live : 45 menit", "Total live : 3"
+  const totalLiveLine = text.match(/Total\s+live\s*:[ \t]*([^\n]+)/i);
+  if (totalLiveLine) {
+    const dur = parseDurationText(totalLiveLine[1], { allowBareNumber: true });
+    if (dur > 0) return dur;
+  }
 
   // E: "Total live : 3 sesi" → treat as 3 hours (1 session ≈ 1 hour)
   const totalSesi = text.match(/Total\s+live\s*:\s*(\d+)\s*sesi/i);
   if (totalSesi) return parseInt(totalSesi[1]);
-
-  // F: "SESI LIVE: 4jam"  or  "Sesi live: 3 jam"
-  const sesiJam = text.match(/SESI\s+LIVE\s*:[ \t]*(\d+(?:[.,]\d+)?)\s*(?:jam)?/i);
-  if (sesiJam) return parseFloat(parseFloat(sesiJam[1].replace(',', '.')).toFixed(2));
 
   // G: Count "JAM : HH:MM" or "JAM ONTIME : HH:MM" lines (numeric time only)
   const jamLines = (text.match(/^JAM\s*(?:ONTIME)?\s*:\s*[\d.:]+/gim) || [])
@@ -452,17 +535,23 @@ const extractCompensation = (text, currentReportDate) => {
 
   for (const line of lines) {
     if (/kompen(?:sasi)?|ganti\s*jam/i.test(line)) {
-      // Extract compensation hours
-      let hoursMatch = null;
+      // Extract compensation hours/minutes
+      let parsedDur = 0;
       if (line.includes('+')) {
         const afterPlus = line.split('+')[1];
-        hoursMatch = afterPlus.match(/(\d+(?:[.,]\d+)?)\s*jam/i) || afterPlus.match(/(\d+(?:[.,]\d+)?)/);
+        parsedDur = parseDurationText(afterPlus, { allowBareNumber: true });
       } else {
-        hoursMatch = line.match(/(?:kompen\w*\s*:?\s*|\b)(\d+(?:[.,]\d+)?)\s*jam/i) || line.match(/:\s*(\d+(?:[.,]\d+)?)/) || line.match(/^(\d+(?:[.,]\d+)?)\s*jam/i);
+        // Strip target date part ("tgl 15 agustus", "tanggal 15") so day numbers aren't misread
+        const withoutDate = line.replace(/(?:tgl|tanggal|tgl\.)\s*[:\s]*\d{1,2}(?:\s+(?:[A-Za-z]+|\d{1,2}))?(?:\s+\d{4})?/i, '');
+        parsedDur = parseDurationText(withoutDate);
+        if (!parsedDur) {
+          const fallbackMatch = withoutDate.match(/:\s*(\d+(?:[.,]\d+)?)/);
+          if (fallbackMatch) parsedDur = parseFloat(fallbackMatch[1].replace(',', '.'));
+        }
       }
 
-      if (hoursMatch) {
-        compDuration = parseFloat(hoursMatch[1].replace(',', '.'));
+      if (parsedDur > 0) {
+        compDuration = parsedDur;
       }
 
       // Extract target date: e.g. "tgl 15", "tanggal 15", "tgl 15 agustus"
@@ -881,7 +970,7 @@ export const parseMessageText = async (rawText) => {
   let compensation = null;
   const comp = extractCompensation(todayReportText, tanggal);
   if (comp && comp.duration > 0 && comp.targetDate) {
-    const compNote = `✅ Diganti ${comp.duration} Jam di rekap tgl ${tanggal.slice(8, 10)}/${tanggal.slice(5, 7)}`;
+    const compNote = `✅ Diganti ${formatDurationIndo(comp.duration)} di rekap tgl ${tanggal.slice(8, 10)}/${tanggal.slice(5, 7)}`;
     
     // Look up target date report
     const targetCheck = await query(
@@ -952,4 +1041,4 @@ export const parseMessageText = async (rawText) => {
   };
 };
 
-export default { parseMessageText };
+export default { parseMessageText, extractLive, parseDurationText, formatDurationIndo };

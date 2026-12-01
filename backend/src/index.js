@@ -40,7 +40,7 @@ import financeRoutes from './routes/finance.routes.js';
 import excuseRoutes from './routes/excuse.routes.js';
 import { startCronJobs, setBotInstance } from './services/cron.service.js';
 import telegramService from './services/telegram.service.js';
-const { parseMessageText } = telegramService;
+const { parseMessageText, formatDurationIndo } = telegramService;
 
 
 const app = express();
@@ -622,7 +622,7 @@ const launchBot = () => {
             replyMsg = `✅ *Laporan ${streamerName} tanggal ${tanggal} berhasil disimpan!* 🚀\n\n` +
                        `📊 *Rincian Data Terbaca:*\n` +
                        `• Kategori: *${p.kategori || 'Streaming'}*\n` +
-                       `• Live: *${p.liveDuration || 0} Jam*\n` +
+                       `• Live: *${formatDurationIndo(p.liveDuration || 0)}*\n` +
                        `• Upload: *${totalUp} Video* (TT: ${up.tiktok || 0}, YT: ${up.youtube || 0}, IG: ${up.instagram || 0}, FB: ${up.facebook || 0})\n` +
                        `• Chat Masuk: *${p.chatCount || 0}*\n` +
                        `• Registrasi: *${p.registrationCount || 0} user*\n` +
@@ -630,8 +630,8 @@ const launchBot = () => {
 
             if (p.compensation) {
               replyMsg += `\n\n🔄 *KOMPENSASI JAM LIVE:*\n` +
-                          `• *+${p.compensation.addedDuration} Jam* dialokasikan ke tgl *${p.compensation.targetDate}*\n` +
-                          `• Total live tgl ${p.compensation.targetDate} kini: *${p.compensation.newTotalDuration} Jam* (Bebas Denda! 🎉)`;
+                          `• *+${formatDurationIndo(p.compensation.addedDuration)}* dialokasikan ke tgl *${p.compensation.targetDate}*\n` +
+                          `• Total live tgl ${p.compensation.targetDate} kini: *${formatDurationIndo(p.compensation.newTotalDuration)}* (Bebas Denda! 🎉)`;
             }
           }
             

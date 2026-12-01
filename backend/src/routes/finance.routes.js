@@ -9,6 +9,7 @@ import {
   syncStreamersToProfiles,
   getPeriods,
   getPeriodDetail,
+  getMonthlyPayrollReport,
   createPeriod,
   updateItem,
   bulkUpdateStatus,
@@ -56,6 +57,7 @@ router.post('/profiles/sync', syncStreamersToProfiles);
 
 // 4. Payroll Periods & Items
 router.get('/periods', getPeriods);
+router.get('/periods/monthly-report', getMonthlyPayrollReport);
 router.get('/periods/:id', getPeriodDetail);
 router.post('/periods', createPeriod);
 router.post('/periods/:id/sync-audit', syncAuditToPeriod);

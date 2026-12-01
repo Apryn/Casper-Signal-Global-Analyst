@@ -177,48 +177,49 @@ export const getLeaderboardWithScores = async (req, res) => {
       [startStr, endStr]
     );
 
-    // 2. Fetch monthly targets for relative scoring normalization
-    const targetsRes = await query(`SELECT * FROM targets WHERE period = 'monthly'`);
-    const targets = targetsRes.rows;
+    // 2. Relative-to-Top-Performer scoring (0-100 scale, no artificial 1.5x cap)
+    // Weights: FTD 50% (most valuable), Registrations 20%, Content Upload 15%, Live Hours 15%
+    const WEIGHTS = { ftd: 50, reg: 20, upload: 15, live: 15 };
 
-    // Default target backups if none configured
-    const BENCHMARKS = { ftds: 40, registrations: 120, uploads: 30, live_duration: 40 };
+    const maxFtds = Math.max(1, ...statsRes.rows.map(r => parseFloat(r.ftds) || 0));
+    const maxRegs = Math.max(1, ...statsRes.rows.map(r => parseFloat(r.registrations) || 0));
+    const maxUploads = Math.max(1, ...statsRes.rows.map(r => parseFloat(r.uploads) || 0));
+    const maxHours = Math.max(1, ...statsRes.rows.map(r => parseFloat(r.live_duration) || 0));
 
     const scoredLeaderboard = statsRes.rows.map(row => {
-      // Find this streamer's targets
-      const streamerTargets = targets.filter(t => t.streamer_id === row.streamer_id);
-      
-      const ftdTarget = parseFloat(streamerTargets.find(t => t.target_type === 'ftds')?.target_value || BENCHMARKS.ftds);
-      const regTarget = parseFloat(streamerTargets.find(t => t.target_type === 'registrations')?.target_value || BENCHMARKS.registrations);
-      const uploadTarget = parseFloat(streamerTargets.find(t => t.target_type === 'uploads')?.target_value || BENCHMARKS.uploads);
-      const hoursTarget = parseFloat(streamerTargets.find(t => t.target_type === 'live_duration')?.target_value || BENCHMARKS.live_duration);
+      const ftds = parseInt(row.ftds, 10) || 0;
+      const regs = parseInt(row.registrations, 10) || 0;
+      const uploads = parseInt(row.uploads, 10) || 0;
+      const liveHours = parseFloat(row.live_duration) || 0;
 
-      // Ratios (cap at 1.5 to prevent extreme values from distorting calculations)
-      const ftdRatio = Math.min(1.5, parseFloat(row.ftds) / Math.max(1, ftdTarget));
-      const regRatio = Math.min(1.5, parseFloat(row.registrations) / Math.max(1, regTarget));
-      const uploadRatio = Math.min(1.5, parseFloat(row.uploads) / Math.max(1, uploadTarget));
-      const hoursRatio = Math.min(1.5, parseFloat(row.live_duration) / Math.max(1, hoursTarget));
+      const ftdPoints = (ftds / maxFtds) * WEIGHTS.ftd;
+      const regPoints = (regs / maxRegs) * WEIGHTS.reg;
+      const uploadPoints = (uploads / maxUploads) * WEIGHTS.upload;
+      const livePoints = (liveHours / maxHours) * WEIGHTS.live;
 
-      // Weighted score calculations
-      // FTD: 40%, Registrations: 25%, Content: 20%, Live: 15%
-      const rawScore = (ftdRatio * 40) + (regRatio * 25) + (uploadRatio * 20) + (hoursRatio * 15);
-      const scorePoints = Math.round(rawScore * (100 / (40 + 25 + 20 + 15))); // Normalize to 100 base scale
+      const scorePoints = Math.round(ftdPoints + regPoints + uploadPoints + livePoints);
 
       return {
         id: row.streamer_id,
         nama: row.nama,
         platform: row.platform,
-        liveHours: parseFloat(row.live_duration),
-        uploads: parseInt(row.uploads, 10),
-        chats: parseInt(row.chats, 10),
-        registrations: parseInt(row.registrations, 10),
-        ftds: parseInt(row.ftds, 10),
-        score: Math.min(150, scorePoints) // Cap max reward score at 150 points
+        liveHours,
+        uploads,
+        chats: parseInt(row.chats, 10) || 0,
+        registrations: regs,
+        ftds,
+        score: Math.min(100, scorePoints),
+        scoreBreakdown: {
+          ftd: parseFloat(ftdPoints.toFixed(1)),
+          reg: parseFloat(regPoints.toFixed(1)),
+          upload: parseFloat(uploadPoints.toFixed(1)),
+          live: parseFloat(livePoints.toFixed(1)),
+        },
       };
     });
 
-    // Sort by calculated score descending
-    scoredLeaderboard.sort((a, b) => b.score - a.score || b.ftds - a.ftds);
+    // Sort by calculated score descending, tie-break by FTD then Registrations
+    scoredLeaderboard.sort((a, b) => b.score - a.score || b.ftds - a.ftds || b.registrations - a.registrations);
 
     res.json(scoredLeaderboard.map((item, idx) => ({
       rank: idx + 1,
