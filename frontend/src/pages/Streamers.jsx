@@ -11,7 +11,8 @@ import {
   Award,
   Sparkles,
   Search,
-  CheckCircle2
+  CheckCircle2,
+  ShieldCheck
 } from 'lucide-react';
 
 const Streamers = () => {
