@@ -761,7 +761,8 @@ export const syncAuditToPeriod = async (req, res) => {
         p.bank_account_number,
         p.bank_account_holder,
         COALESCE(p.salary_15, 1000000.00) AS salary_15,
-        COALESCE(p.salary_1, 2000000.00) AS salary_1
+        COALESCE(p.salary_1, 2000000.00) AS salary_1,
+        COALESCE(p.default_mess_deduction, 0) AS default_mess_deduction
       FROM streamers s
       LEFT JOIN LATERAL (
         SELECT * FROM payroll_profiles p
@@ -1369,7 +1370,8 @@ export const getPenaltyAudit = async (req, res) => {
         p.bank_account_number,
         p.bank_account_holder,
         COALESCE(p.salary_15, 1000000.00) AS salary_15,
-        COALESCE(p.salary_1, 2000000.00) AS salary_1
+        COALESCE(p.salary_1, 2000000.00) AS salary_1,
+        COALESCE(p.default_mess_deduction, 0) AS default_mess_deduction
       FROM streamers s
       LEFT JOIN LATERAL (
         SELECT * FROM payroll_profiles p
@@ -1454,6 +1456,58 @@ export const getPenaltyAudit = async (req, res) => {
     const adjMap = {};
     for (const a of adjustmentsRes.rows) {
       adjMap[a.streamer_id] = a;
+    }
+
+    // 3b. Fetch already-paid Tgl 15 amount (same work month) and mess deduction (next month's Tgl 1 period if exists)
+    const auditWorkMonth = startDate.slice(0, 7);
+    const [awY, awM] = auditWorkMonth.split('-').map((n) => parseInt(n, 10));
+    const nextMonthDate = new Date(Date.UTC(awY, awM, 1));
+    const auditNextMonth = `${nextMonthDate.getUTCFullYear()}-${String(nextMonthDate.getUTCMonth() + 1).padStart(2, '0')}`;
+
+    const paid15ByProfile = {};
+    const paid15ByName = {};
+    const messByProfile = {};
+    const messByName = {};
+
+    try {
+      const [p15Res, p1Res] = await Promise.all([
+        pool.query(`
+          SELECT id FROM payroll_periods
+          WHERE period_type = '15th' AND TO_CHAR(period_date, 'YYYY-MM') = $1
+          ORDER BY id DESC LIMIT 1
+        `, [auditWorkMonth]),
+        pool.query(`
+          SELECT id FROM payroll_periods
+          WHERE period_type = '1st' AND TO_CHAR(period_date, 'YYYY-MM') = $1
+          ORDER BY id DESC LIMIT 1
+        `, [auditNextMonth]),
+      ]);
+
+      if (p15Res.rows.length > 0) {
+        const items15 = await pool.query(
+          `SELECT profile_id, recipient_name, final_amount FROM payroll_items WHERE period_id = $1`,
+          [p15Res.rows[0].id]
+        );
+        for (const it of items15.rows) {
+          const amt = parseFloat(it.final_amount || 0);
+          if (it.profile_id) paid15ByProfile[it.profile_id] = amt;
+          if (it.recipient_name) paid15ByName[it.recipient_name.trim().toLowerCase()] = amt;
+        }
+      }
+
+      if (p1Res.rows.length > 0) {
+        const items1 = await pool.query(
+          `SELECT profile_id, recipient_name, mess_deduction FROM payroll_items WHERE period_id = $1`,
+          [p1Res.rows[0].id]
+        );
+        for (const it of items1.rows) {
+          const mAmt = parseFloat(it.mess_deduction || 0);
+          if (it.profile_id) messByProfile[it.profile_id] = mAmt;
+          if (it.recipient_name) messByName[it.recipient_name.trim().toLowerCase()] = mAmt;
+        }
+      }
+    } catch (e) {
+      console.warn('[Finance Audit] Failed to load Tgl 15 / Mess reference:', e.message);
     }
 
     // Generate date range
@@ -1671,6 +1725,21 @@ export const getPenaltyAudit = async (req, res) => {
       const totalPenalties = signalCutAmount + lateRecapAmount + customDeduction;
       const netSalary = Math.max(0, totalEarnedSalary + customBonus - totalPenalties);
 
+      const sNameKey = streamer.nama.trim().toLowerCase();
+      const paidTgl15 =
+        streamer.profile_id && paid15ByProfile[streamer.profile_id] !== undefined
+          ? paid15ByProfile[streamer.profile_id]
+          : paid15ByName[sNameKey] !== undefined
+          ? paid15ByName[sNameKey]
+          : 0;
+      const messDeduction =
+        streamer.profile_id && messByProfile[streamer.profile_id] !== undefined
+          ? messByProfile[streamer.profile_id]
+          : messByName[sNameKey] !== undefined
+          ? messByName[sNameKey]
+          : parseFloat(streamer.default_mess_deduction || 0);
+      const remainingTransferAmount = Math.max(0, netSalary - paidTgl15 - messDeduction);
+
       auditResults.push({
         streamerId: sId,
         nama: streamer.nama,
@@ -1714,6 +1783,9 @@ export const getPenaltyAudit = async (req, res) => {
           })),
         totalPenalties,
         netSalary,
+        paidTgl15,
+        messDeduction,
+        remainingTransferAmount,
         dailyBreakdown
       });
     }

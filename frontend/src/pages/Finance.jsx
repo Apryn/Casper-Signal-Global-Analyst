@@ -926,9 +926,26 @@ const Finance = () => {
     if (s.customBonus > 0) {
       text += `• Bonus Tambahan: +${formatRupiah(s.customBonus)}\n`;
     }
+
+    const paid15 = parseFloat(s.paidTgl15 || 0);
+    const messDed = parseFloat(s.messDeduction || 0);
+    if (paid15 > 0) {
+      text += `• Sudah Ditransfer Tgl 15: -${formatRupiah(paid15)}\n`;
+    }
+    if (messDed > 0) {
+      text += `• Potongan Mess: -${formatRupiah(messDed)}\n`;
+    }
     
+    const finalTransfer = (paid15 > 0 || messDed > 0)
+      ? Math.max(0, (parseFloat(s.netSalary) || 0) - paid15 - messDed)
+      : (parseFloat(s.netSalary) || 0);
+
     text += `━━━━━━━━━━━━━━━━━━━━━━━\n`;
-    text += `💳 *TOTAL GAJI DITERIMA:* *${formatRupiah(s.netSalary)}*\n`;
+    if (paid15 > 0) {
+      text += `💳 *TOTAL TRANSFER AKHIR BULAN:* *${formatRupiah(finalTransfer)}*\n`;
+    } else {
+      text += `💳 *TOTAL GAJI DITERIMA:* *${formatRupiah(finalTransfer)}*\n`;
+    }
     text += `━━━━━━━━━━━━━━━━━━━━━━━\n`;
     text += `_Terima kasih atas kerja keras dan konsistensi live terbaikmu selama sebulan ini! Tetap semangat._ 🚀`;
 
