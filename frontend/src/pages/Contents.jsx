@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../services/api';
+import CustomSelect from '../components/CustomSelect';
 import { 
   Video, 
   Plus, 
@@ -606,16 +607,15 @@ const Contents = () => {
 
                 <div>
                   <label className="block text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-1.5">Platform</label>
-                  <select
+                  <CustomSelect
                     value={platform}
-                    onChange={(e) => setPlatform(e.target.value)}
+                    onChange={(val) => setPlatform(val)}
+                    options={['TikTok', 'YouTube', 'Instagram', 'Facebook']}
+                    customOptionLabel="+ Platform Lainnya (Ketik Manual)..."
+                    customPlaceholder="Contoh: Shopee Video, SnackVideo..."
                     className="w-full p-2.5 rounded-xl border border-dark-border bg-slate-900 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer"
-                  >
-                    <option value="TikTok">TikTok</option>
-                    <option value="YouTube">YouTube</option>
-                    <option value="Instagram">Instagram</option>
-                    <option value="Facebook">Facebook</option>
-                  </select>
+                    required
+                  />
                 </div>
               </div>
 

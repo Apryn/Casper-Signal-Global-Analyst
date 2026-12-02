@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../services/api';
+import CustomSelect from '../components/CustomSelect';
 import { 
   Users, 
   Plus, 
@@ -466,18 +467,15 @@ const Streamers = () => {
 
               <div>
                 <label className="block text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-1.5">Primary Platform</label>
-                <select
+                <CustomSelect
                   value={currentStreamer.platform}
-                  onChange={(e) => setCurrentStreamer({ ...currentStreamer, platform: e.target.value })}
+                  onChange={(val) => setCurrentStreamer({ ...currentStreamer, platform: val })}
+                  options={['TikTok', 'YouTube', 'Instagram', 'Facebook', 'Twitch']}
+                  customOptionLabel="+ Platform Lainnya (Ketik Manual)..."
+                  customPlaceholder="Contoh: Shopee Live, Kick, SnackVideo..."
                   className="w-full p-2.5 text-sm rounded-xl border border-dark-border bg-slate-900 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer"
-                >
-                  <option value="TikTok">TikTok</option>
-                  <option value="YouTube">YouTube</option>
-                  <option value="Instagram">Instagram</option>
-                  <option value="Facebook">Facebook</option>
-                  <option value="Twitch">Twitch</option>
-                  <option value="Other">Other</option>
-                </select>
+                  required
+                />
               </div>
 
               <div>
@@ -621,17 +619,16 @@ const Streamers = () => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-[10px] text-gray-400 mb-1">Platform</label>
-                  <select
+                  <CustomSelect
                     value={newAccountForm.platform}
-                    onChange={(e) => setNewAccountForm({ ...newAccountForm, platform: e.target.value })}
+                    onChange={(val) => setNewAccountForm({ ...newAccountForm, platform: val })}
+                    options={['TikTok', 'YouTube', 'Instagram', 'Facebook']}
+                    customOptionLabel="+ Platform Lainnya (Ketik Manual)..."
+                    customPlaceholder="Contoh: Shopee Live, Kick..."
                     className="w-full p-2 text-xs rounded-lg border border-dark-border bg-slate-900 text-white cursor-pointer"
                     disabled={!!editingAccountId}
-                  >
-                    <option value="TikTok">TikTok</option>
-                    <option value="YouTube">YouTube</option>
-                    <option value="Instagram">Instagram</option>
-                    <option value="Facebook">Facebook</option>
-                  </select>
+                    required
+                  />
                 </div>
                 <div>
                   <label className="block text-[10px] text-gray-400 mb-1">Username / Handle</label>

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import api from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import CustomSelect from '../components/CustomSelect';
 import {
   Lock,
   Unlock,
@@ -5324,28 +5325,30 @@ const Finance = () => {
                 <label className="block text-[11px] font-extrabold text-slate-300 uppercase mb-1">
                   Kategori
                 </label>
-                <select
+                <CustomSelect
                   value={cashForm.kategori}
-                  onChange={(e) => setCashForm({ ...cashForm, kategori: e.target.value })}
+                  onChange={(val) => setCashForm({ ...cashForm, kategori: val })}
+                  options={
+                    cashModalType === 'Masuk'
+                      ? [
+                          { value: 'Suntikan Kas Bos', label: 'Suntikan Kas Bos' },
+                          { value: 'Pengembalian Kasbon', label: 'Pengembalian Kasbon' },
+                          { value: 'Pendapatan Lain', label: 'Pendapatan Lain' },
+                        ]
+                      : [
+                          { value: 'Operasional', label: 'Operasional Harian' },
+                          { value: 'Internet / Kuota', label: 'Internet / Kuota' },
+                          { value: 'Beli Akun / Tools', label: 'Beli Akun / Tools' },
+                          { value: 'Snack / Konsumsi', label: 'Snack / Konsumsi' },
+                          { value: 'Kasbon Karyawan', label: 'Kasbon Karyawan' },
+                          { value: 'Lainnya', label: 'Lainnya' },
+                        ]
+                  }
+                  customOptionLabel="+ Kategori Lainnya (Ketik Manual)..."
+                  customPlaceholder="Contoh: Sewa Mess, Listrik, Bonus Tim..."
                   className="w-full bg-dark-panel border-2 border-black rounded-xl p-2.5 text-xs font-bold text-white focus:outline-none focus:border-indigo-500 shadow-inset-screen"
-                >
-                  {cashModalType === 'Masuk' ? (
-                    <>
-                      <option value="Suntikan Kas Bos">Suntikan Kas Bos</option>
-                      <option value="Pengembalian Kasbon">Pengembalian Kasbon</option>
-                      <option value="Pendapatan Lain">Pendapatan Lain</option>
-                    </>
-                  ) : (
-                    <>
-                      <option value="Operasional">Operasional Harian</option>
-                      <option value="Internet / Kuota">Internet / Kuota</option>
-                      <option value="Beli Akun / Tools">Beli Akun / Tools</option>
-                      <option value="Snack / Konsumsi">Snack / Konsumsi</option>
-                      <option value="Kasbon Karyawan">Kasbon Karyawan</option>
-                      <option value="Lainnya">Lainnya</option>
-                    </>
-                  )}
-                </select>
+                  required
+                />
               </div>
 
               <div>
@@ -5439,39 +5442,41 @@ const Finance = () => {
                   <label className="block text-[11px] font-extrabold text-slate-300 uppercase mb-1">
                     Role
                   </label>
-                  <select
+                  <CustomSelect
                     value={profileForm.role}
-                    onChange={(e) => setProfileForm({ ...profileForm, role: e.target.value })}
+                    onChange={(val) => setProfileForm({ ...profileForm, role: val })}
+                    options={['Streamer', 'Editor', 'Analyst', 'Admin', 'Staff']}
+                    customOptionLabel="+ Role Lainnya (Ketik Manual)..."
+                    customPlaceholder="Contoh: Manager, Host, CS..."
                     className="w-full bg-dark-panel border-2 border-black rounded-xl p-2.5 text-xs font-bold text-white focus:outline-none shadow-inset-screen"
-                  >
-                    <option value="Streamer">Streamer</option>
-                    <option value="Editor">Editor</option>
-                    <option value="Analyst">Analyst</option>
-                    <option value="Admin">Admin</option>
-                    <option value="Staff">Staff</option>
-                  </select>
+                    required
+                  />
                 </div>
 
                 <div>
                   <label className="block text-[11px] font-extrabold text-slate-300 uppercase mb-1">
                     Nama Bank
                   </label>
-                  <select
+                  <CustomSelect
                     value={profileForm.bank_name}
-                    onChange={(e) => setProfileForm({ ...profileForm, bank_name: e.target.value })}
+                    onChange={(val) => setProfileForm({ ...profileForm, bank_name: val })}
+                    options={[
+                      { value: 'BCA', label: 'BCA' },
+                      { value: 'Mandiri', label: 'Mandiri' },
+                      { value: 'BRI', label: 'BRI' },
+                      { value: 'BNI', label: 'BNI' },
+                      { value: 'BSI', label: 'BSI' },
+                      { value: 'SeaBank', label: 'SeaBank' },
+                      { value: 'Jago', label: 'Bank Jago' },
+                      { value: 'DANA', label: 'DANA' },
+                      { value: 'GoPay', label: 'GoPay' },
+                      { value: 'OVO', label: 'OVO' },
+                    ]}
+                    customOptionLabel="+ Bank Lainnya (Ketik Manual)..."
+                    customPlaceholder="Contoh: Bank Aceh, CIMB Niaga..."
                     className="w-full bg-dark-panel border-2 border-black rounded-xl p-2.5 text-xs font-bold text-white focus:outline-none shadow-inset-screen"
-                  >
-                    <option value="BCA">BCA</option>
-                    <option value="Mandiri">Mandiri</option>
-                    <option value="BRI">BRI</option>
-                    <option value="BNI">BNI</option>
-                    <option value="BSI">BSI</option>
-                    <option value="SeaBank">SeaBank</option>
-                    <option value="Jago">Bank Jago</option>
-                    <option value="DANA">DANA</option>
-                    <option value="GoPay">GoPay</option>
-                    <option value="OVO">OVO</option>
-                  </select>
+                    required
+                  />
                 </div>
               </div>
 
@@ -5546,6 +5551,24 @@ const Finance = () => {
                   placeholder="0"
                   className="w-full bg-dark-panel border-2 border-black rounded-xl p-2.5 text-xs font-mono font-bold text-amber-400 focus:outline-none shadow-inset-screen"
                 />
+              </div>
+
+              <div className="flex items-center justify-between p-2.5 bg-dark-panel border-2 border-black rounded-xl">
+                <div>
+                  <div className="text-[11px] font-extrabold text-slate-200 uppercase">Status Profil</div>
+                  <div className="text-[10px] text-slate-400">Non-Aktif tidak akan masuk saat buat periode gaji baru</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setProfileForm({ ...profileForm, is_active: !profileForm.is_active })}
+                  className={`px-3 py-1 rounded-lg text-[11px] font-extrabold border transition-all cursor-pointer ${
+                    profileForm.is_active !== false
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                      : 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                  }`}
+                >
+                  {profileForm.is_active !== false ? '✓ Aktif' : '✕ Non-Aktif'}
+                </button>
               </div>
 
               <div className="pt-3 flex justify-end gap-2 border-t-2 border-black">

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../services/api';
+import CustomSelect from '../components/CustomSelect';
 import { 
   Calendar, 
   Plus, 
@@ -522,16 +523,15 @@ const Schedules = () => {
 
                 <div>
                   <label className="block text-[9px] font-black text-gray-455 uppercase tracking-widest mb-1.5">Platform</label>
-                  <select
+                  <CustomSelect
                     value={platform}
-                    onChange={(e) => setPlatform(e.target.value)}
+                    onChange={(val) => setPlatform(val)}
+                    options={['YouTube', 'TikTok', 'Instagram', 'Facebook']}
+                    customOptionLabel="+ Platform Lainnya (Ketik Manual)..."
+                    customPlaceholder="Contoh: Shopee Live, Kick..."
                     className="w-full p-2.5 rounded-xl border-2 border-black bg-slate-900 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer shadow-inset-screen"
-                  >
-                    <option value="YouTube">YouTube</option>
-                    <option value="TikTok">TikTok</option>
-                    <option value="Instagram">Instagram</option>
-                    <option value="Facebook">Facebook</option>
-                  </select>
+                    required
+                  />
                 </div>
               </div>
 
@@ -609,16 +609,15 @@ const Schedules = () => {
 
                 <div>
                   <label className="block text-[9px] font-black text-gray-455 uppercase tracking-widest mb-1.5">Platform</label>
-                  <select
+                  <CustomSelect
                     value={editPlatform}
-                    onChange={(e) => setEditPlatform(e.target.value)}
+                    onChange={(val) => setEditPlatform(val)}
+                    options={['YouTube', 'TikTok', 'Instagram', 'Facebook']}
+                    customOptionLabel="+ Platform Lainnya (Ketik Manual)..."
+                    customPlaceholder="Contoh: Shopee Live, Kick..."
                     className="w-full p-2.5 rounded-xl border-2 border-black bg-slate-900 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer shadow-inset-screen"
-                  >
-                    <option value="YouTube">YouTube</option>
-                    <option value="TikTok">TikTok</option>
-                    <option value="Instagram">Instagram</option>
-                    <option value="Facebook">Facebook</option>
-                  </select>
+                    required
+                  />
                 </div>
               </div>
 

@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import api from '../services/api';
+import CustomSelect from '../components/CustomSelect';
 import { useAuth } from '../context/AuthContext';
 import { 
   Search, 
@@ -1472,18 +1473,21 @@ const Reports = () => {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-1.5">Status Izin / Presensi</label>
-                  <select
+                  <CustomSelect
                     value={editingReport.status_izin || 'Normal'}
-                    onChange={(e) => setEditingReport({ ...editingReport, status_izin: e.target.value })}
+                    onChange={(val) => setEditingReport({ ...editingReport, status_izin: val })}
+                    options={[
+                      { value: 'Normal', label: '🟢 Normal (SOP Standard)' },
+                      { value: 'Izin Telat', label: '🟡 Izin Telat (Utang Jam)' },
+                      { value: 'Izin Off', label: '🔵 Izin Off / Cuti Resmi' },
+                      { value: 'Mati Lampu', label: '⚡ Mati Lampu / Kendala PLN' },
+                      { value: 'Sakit', label: '🏥 Sakit' },
+                      { value: 'Tanpa Izin', label: '🔴 Tanpa Izin / Mangkir' },
+                    ]}
+                    customOptionLabel="+ Status Lainnya (Ketik Manual)..."
+                    customPlaceholder="Contoh: Akun Diban, Gangguan Jaringan..."
                     className="w-full p-2.5 text-xs rounded-xl border border-dark-border bg-slate-900 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  >
-                    <option value="Normal">🟢 Normal (SOP Standard)</option>
-                    <option value="Izin Telat">🟡 Izin Telat (Utang Jam)</option>
-                    <option value="Izin Off">🔵 Izin Off / Cuti Resmi</option>
-                    <option value="Mati Lampu">⚡ Mati Lampu / Kendala PLN</option>
-                    <option value="Sakit">🏥 Sakit</option>
-                    <option value="Tanpa Izin">🔴 Tanpa Izin / Mangkir</option>
-                  </select>
+                  />
                 </div>
                 <div>
                   <label className="block text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-1.5">Catatan / Alasan Izin</label>
@@ -1666,18 +1670,21 @@ const Reports = () => {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-1.5">Status Izin / Presensi</label>
-                  <select
+                  <CustomSelect
                     value={newReport.status_izin || 'Normal'}
-                    onChange={(e) => setNewReport({ ...newReport, status_izin: e.target.value })}
+                    onChange={(val) => setNewReport({ ...newReport, status_izin: val })}
+                    options={[
+                      { value: 'Normal', label: '🟢 Normal (SOP Standard)' },
+                      { value: 'Izin Telat', label: '🟡 Izin Telat (Utang Jam)' },
+                      { value: 'Izin Off', label: '🔵 Izin Off / Cuti Resmi' },
+                      { value: 'Mati Lampu', label: '⚡ Mati Lampu / Kendala PLN' },
+                      { value: 'Sakit', label: '🏥 Sakit' },
+                      { value: 'Tanpa Izin', label: '🔴 Tanpa Izin / Mangkir' },
+                    ]}
+                    customOptionLabel="+ Status Lainnya (Ketik Manual)..."
+                    customPlaceholder="Contoh: Akun Diban, Gangguan Jaringan..."
                     className="w-full p-2.5 text-xs rounded-xl border border-dark-border bg-slate-900 text-white focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                  >
-                    <option value="Normal">🟢 Normal (SOP Standard)</option>
-                    <option value="Izin Telat">🟡 Izin Telat (Utang Jam)</option>
-                    <option value="Izin Off">🔵 Izin Off / Cuti Resmi</option>
-                    <option value="Mati Lampu">⚡ Mati Lampu / Kendala PLN</option>
-                    <option value="Sakit">🏥 Sakit</option>
-                    <option value="Tanpa Izin">🔴 Tanpa Izin / Mangkir</option>
-                  </select>
+                  />
                 </div>
                 <div>
                   <label className="block text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-1.5">Catatan / Alasan Izin</label>
