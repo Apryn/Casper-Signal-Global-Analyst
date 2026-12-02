@@ -1286,8 +1286,20 @@ const Finance = () => {
     printWindow.document.close();
   };
 
-  const handleExportMonthlyPayrollPdf = () => {
+  const handleExportMonthlyPayrollPdf = (customRecipients = null) => {
     if (!monthlyReportData || !monthlyReportData.recipients) return;
+
+    const recipients =
+      Array.isArray(customRecipients) && customRecipients.length > 0
+        ? customRecipients
+        : selectedSlipKeys.length > 0
+        ? monthlyReportData.recipients.filter((r) => selectedSlipKeys.includes(r.key))
+        : monthlyReportData.recipients;
+
+    if (recipients.length === 0) {
+      alert('Tidak ada penerima yang dipilih untuk dicetak.');
+      return;
+    }
 
     const printWindow = window.open('', '_blank');
     if (!printWindow) {
@@ -1303,8 +1315,22 @@ const Finance = () => {
       minute: '2-digit',
     });
 
-    const { month, period15, period1, summary, recipients } = monthlyReportData;
+    const { month, period15, period1 } = monthlyReportData;
     const monthLabel = formatMonthName(month);
+
+    const summary = {
+      total_recipients: recipients.length,
+      fully_paid_recipients: recipients.filter((r) => r.overall_status === 'Paid').length,
+      total_tgl15: recipients.reduce((s, r) => s + (r.tgl15?.final_amount || 0), 0),
+      count_tgl15: recipients.filter((r) => Boolean(r.tgl15)).length,
+      paid_count_tgl15: recipients.filter((r) => r.tgl15?.status === 'Paid').length,
+      total_tgl1: recipients.reduce((s, r) => s + (r.tgl1?.final_amount || 0), 0),
+      count_tgl1: recipients.filter((r) => Boolean(r.tgl1)).length,
+      paid_count_tgl1: recipients.filter((r) => r.tgl1?.status === 'Paid').length,
+      grand_total: recipients.reduce((s, r) => s + (r.total_final || 0), 0),
+      grand_paid: recipients.reduce((s, r) => s + (r.paid_amount || 0), 0),
+      grand_pending: recipients.reduce((s, r) => s + (r.pending_amount || 0), 0),
+    };
 
     const renderAdjDetail = (d) => {
       if (!d) return '';
@@ -4054,12 +4080,14 @@ const Finance = () => {
                     </button>
 
                     <button
-                      onClick={handleExportMonthlyPayrollPdf}
+                      onClick={() => handleExportMonthlyPayrollPdf()}
                       disabled={!monthlyReportData || !monthlyReportData.recipients?.length}
                       className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold text-white bg-indigo-600 border-2 border-black hover:bg-indigo-500 shadow-tactile-sm transition-all disabled:opacity-40"
                     >
                       <Printer className="h-4 w-4" />
-                      <span>Rekap PDF Akhir Bulan</span>
+                      <span>
+                        Rekap PDF Akhir Bulan {selectedSlipKeys.length > 0 ? `(${selectedSlipKeys.length} Dipilih)` : '(Semua)'}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -4187,12 +4215,33 @@ const Finance = () => {
                           💵 Pilih Mess (Cash)
                         </button>
                         {selectedSlipKeys.length > 0 && (
-                          <button
-                            onClick={() => setSelectedSlipKeys([])}
-                            className="px-2 py-1.5 rounded-xl text-[10px] font-bold text-slate-400 bg-dark-card border border-slate-700 hover:text-white transition-all"
-                          >
-                            Reset ({selectedSlipKeys.length})
-                          </button>
+                          <>
+                            <button
+                              onClick={() => {
+                                const list = (monthlyReportData?.recipients || []).filter((r) =>
+                                  selectedSlipKeys.includes(r.key)
+                                );
+                                handlePrintHalfA4Slips(list, 'auto');
+                              }}
+                              className="px-2.5 py-1.5 rounded-xl text-[10px] font-extrabold text-black bg-tactile-yellow border border-black hover:bg-amber-400 transition-all"
+                              title="Cetak Slip Gaji ½ A4 khusus yang dicentang"
+                            >
+                              🖨️ Cetak Slip ({selectedSlipKeys.length})
+                            </button>
+                            <button
+                              onClick={() => handleExportMonthlyPayrollPdf()}
+                              className="px-2.5 py-1.5 rounded-xl text-[10px] font-extrabold text-white bg-indigo-600 border border-indigo-400/50 hover:bg-indigo-500 transition-all"
+                              title="Cetak Rekap PDF Akhir Bulan khusus yang dicentang"
+                            >
+                              📄 Rekap PDF ({selectedSlipKeys.length})
+                            </button>
+                            <button
+                              onClick={() => setSelectedSlipKeys([])}
+                              className="px-2 py-1.5 rounded-xl text-[10px] font-bold text-slate-400 bg-dark-card border border-slate-700 hover:text-white transition-all"
+                            >
+                              Reset
+                            </button>
+                          </>
                         )}
                         <div className="relative">
                           <input
