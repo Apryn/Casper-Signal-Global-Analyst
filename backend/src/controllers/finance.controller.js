@@ -250,12 +250,33 @@ export const getMonthlyPayrollReport = async (req, res) => {
 
     const allPeriods = allPeriodsRes.rows;
 
-    // Resolve target month
+    const shiftMonth = (ym, delta) => {
+      if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return ym;
+      const [y, m] = ym.split('-').map((n) => parseInt(n, 10));
+      const d = new Date(Date.UTC(y, m - 1 + delta, 1));
+      return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+    };
+
+    // Derive work months: 15th period belongs to its own month (M), 1st period settles the previous work month (M-1)
+    const availableMonths = Array.from(
+      new Set(
+        allPeriods
+          .map((p) => {
+            if (!p.year_month) return null;
+            return p.period_type === '1st' ? shiftMonth(p.year_month, -1) : p.year_month;
+          })
+          .filter(Boolean)
+      )
+    ).sort((a, b) => b.localeCompare(a));
+
+    // Resolve target work month
     const targetMonth =
       month ||
-      (allPeriods.length > 0 ? allPeriods[0].year_month : new Date().toISOString().slice(0, 7));
+      (availableMonths.length > 0 ? availableMonths[0] : new Date().toISOString().slice(0, 7));
 
-    // Resolve period 15th
+    const nextMonth = shiftMonth(targetMonth, 1);
+
+    // Resolve period 15th (Termin 1: Tgl 15 of targetMonth)
     let period15 = null;
     if (period15Id === 'none') {
       period15 = null;
@@ -266,7 +287,7 @@ export const getMonthlyPayrollReport = async (req, res) => {
         allPeriods.find((p) => p.year_month === targetMonth && p.period_type === '15th') || null;
     }
 
-    // Resolve period 1st
+    // Resolve period 1st (Termin 2: Tgl 1 of nextMonth, settling targetMonth)
     let period1 = null;
     if (period1Id === 'none') {
       period1 = null;
@@ -274,7 +295,7 @@ export const getMonthlyPayrollReport = async (req, res) => {
       period1 = allPeriods.find((p) => String(p.id) === String(period1Id)) || null;
     } else {
       period1 =
-        allPeriods.find((p) => p.year_month === targetMonth && p.period_type === '1st') || null;
+        allPeriods.find((p) => p.year_month === nextMonth && p.period_type === '1st') || null;
     }
 
     // Fetch items for resolved periods
@@ -429,10 +450,6 @@ export const getMonthlyPayrollReport = async (req, res) => {
       grand_paid: recipients.reduce((s, r) => s + r.paid_amount, 0),
       grand_pending: recipients.reduce((s, r) => s + r.pending_amount, 0),
     };
-
-    const availableMonths = Array.from(
-      new Set(allPeriods.map((p) => p.year_month).filter(Boolean))
-    );
 
     res.json({
       month: targetMonth,
@@ -654,6 +671,27 @@ const formatShortDateIndo = (dateStr) => {
   return `${day} ${months[monthIdx] || parts[1]}`;
 };
 
+let allocationsTableEnsured = false;
+const ensureAllocationsTable = async (dbClient = pool) => {
+  if (allocationsTableEnsured) return;
+  await dbClient.query(`
+    CREATE TABLE IF NOT EXISTS live_hour_allocations (
+      id SERIAL PRIMARY KEY,
+      streamer_id INTEGER NOT NULL REFERENCES streamers(id) ON DELETE CASCADE,
+      source_date DATE NOT NULL,
+      target_date DATE NOT NULL,
+      hours NUMERIC(5,2) NOT NULL CHECK (hours > 0),
+      notes TEXT DEFAULT '',
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await dbClient.query(`
+    CREATE INDEX IF NOT EXISTS idx_live_hour_allocations_streamer_dates
+    ON live_hour_allocations (streamer_id, source_date, target_date)
+  `);
+  allocationsTableEnsured = true;
+};
+
 export const syncAuditToPeriod = async (req, res) => {
   const client = await pool.connect();
   try {
@@ -759,6 +797,19 @@ export const syncAuditToPeriod = async (req, res) => {
       reportMap[`${r.streamer_id}_${r.tanggal}`] = r;
     }
 
+    // 2b. Load excess hour allocations in period
+    await ensureAllocationsTable(client);
+    const allocResSync = await client.query(`
+      SELECT id, streamer_id, TO_CHAR(source_date, 'YYYY-MM-DD') AS source_date, TO_CHAR(target_date, 'YYYY-MM-DD') AS target_date, hours, notes
+      FROM live_hour_allocations
+      WHERE target_date >= $1::date AND target_date <= $2::date
+    `, [startDate, endDate]);
+    const allocInMapSync = {};
+    for (const al of allocResSync.rows) {
+      const k = `${al.streamer_id}_${al.target_date}`;
+      allocInMapSync[k] = (allocInMapSync[k] || 0) + parseFloat(al.hours || 0);
+    }
+
     // 3. Adjustments
     const pKey = `${startDate.slice(0, 7)}_${periodType}`;
     const adjustmentsRes = await client.query(`
@@ -813,17 +864,18 @@ export const syncAuditToPeriod = async (req, res) => {
               ? parseFloat(rep.reported_live_duration) 
               : parseFloat(rep.live_duration || 0))
           : 0;
-        const validHours = Math.min(rules.maxDailyValidHours || 4.0, rawDuration);
+        const allocatedIn = allocInMapSync[key] || 0;
+        const targetHours = rules.maxDailyValidHours || 4.0;
+        const validHours = Math.min(targetHours, parseFloat((rawDuration + allocatedIn).toFixed(2)));
 
         totalRawLiveDuration += rawDuration;
         totalValidLiveHours += validHours;
-        if (rawDuration > 0) liveDaysCount++;
+        if (rawDuration > 0 || allocatedIn > 0) liveDaysCount++;
 
         const isSunday = d.dayOfWeek === 0;
-        const targetHours = rules.maxDailyValidHours || 4.0;
         if (!isSunday && validHours < targetHours) {
           const dateFmt = formatShortDateIndo(d.dateStr);
-          const durStr = rawDuration > 0 ? formatDurationIndo(rawDuration, true) : '0j';
+          const durStr = validHours > 0 ? formatDurationIndo(validHours, true) : '0j';
           const izinStr = rep?.status_izin && rep.status_izin !== 'Normal' ? ` - ${rep.status_izin}` : '';
           under4hDates.push(`${dateFmt} (${durStr}${izinStr})`);
         }
@@ -1301,6 +1353,43 @@ export const getPenaltyAudit = async (req, res) => {
       reportMap[`${r.streamer_id}_${r.tanggal}`] = r;
     }
 
+    // 2b. Get excess live hour allocations in this date range
+    await ensureAllocationsTable(pool);
+    const allocRes = await pool.query(`
+      SELECT
+        id,
+        streamer_id,
+        TO_CHAR(source_date, 'YYYY-MM-DD') AS source_date,
+        TO_CHAR(target_date, 'YYYY-MM-DD') AS target_date,
+        hours,
+        notes,
+        created_at
+      FROM live_hour_allocations
+      WHERE (source_date >= $1::date AND source_date <= $2::date)
+         OR (target_date >= $1::date AND target_date <= $2::date)
+      ORDER BY source_date ASC, id ASC
+    `, [startDate, endDate]);
+
+    const allocInMap = {};
+    const allocOutMap = {};
+    for (const al of allocRes.rows) {
+      const inKey = `${al.streamer_id}_${al.target_date}`;
+      const outKey = `${al.streamer_id}_${al.source_date}`;
+      const entry = {
+        id: al.id,
+        sourceDate: al.source_date,
+        sourceShortDate: formatShortDateIndo(al.source_date),
+        targetDate: al.target_date,
+        targetShortDate: formatShortDateIndo(al.target_date),
+        hours: parseFloat(al.hours || 0),
+        notes: al.notes || ''
+      };
+      if (!allocInMap[inKey]) allocInMap[inKey] = [];
+      allocInMap[inKey].push(entry);
+      if (!allocOutMap[outKey]) allocOutMap[outKey] = [];
+      allocOutMap[outKey].push(entry);
+    }
+
     // 3. Get saved adjustments
     const adjustmentsRes = await pool.query(`
       SELECT * FROM streamer_salary_adjustments 
@@ -1370,18 +1459,27 @@ export const getPenaltyAudit = async (req, res) => {
               : parseFloat(rep.live_duration || 0))
           : 0;
         
-        // Capping: Max 4.0 hours per day (2 sessions @ 2h max)
-        const validHours = Math.min(rules.maxDailyValidHours || 4.0, rawDuration);
+        const targetHours = rules.maxDailyValidHours || 4.0;
+        const allocatedIn = allocInMap[key] || [];
+        const allocatedOut = allocOutMap[key] || [];
+        const allocatedInHours = parseFloat(allocatedIn.reduce((s, a) => s + a.hours, 0).toFixed(2));
+        const allocatedOutHours = parseFloat(allocatedOut.reduce((s, a) => s + a.hours, 0).toFixed(2));
+        const excessHours = Math.max(0, parseFloat((rawDuration - targetHours).toFixed(2)));
+        const excessRemaining = Math.max(0, parseFloat((excessHours - allocatedOutHours).toFixed(2)));
+
+        // Capping: Max 4.0 hours per day (including any excess hours allocated from other days)
+        const effectiveDuration = parseFloat((rawDuration + allocatedInHours).toFixed(2));
+        const validHours = Math.min(targetHours, effectiveDuration);
+        const shortageRemaining = isSunday ? 0 : Math.max(0, parseFloat((targetHours - validHours).toFixed(2)));
         const dayEarnings = Math.round(validHours * hourlyRate);
 
         totalRawLiveDuration += rawDuration;
         totalValidLiveHours += validHours;
-        if (rawDuration > 0) liveDaysCount++;
+        if (rawDuration > 0 || allocatedInHours > 0) liveDaysCount++;
 
-        const targetHours = rules.maxDailyValidHours || 4.0;
         if (!isSunday && validHours < targetHours) {
           const dateFmt = formatShortDateIndo(d.dateStr);
-          const durStr = rawDuration > 0 ? formatDurationIndo(rawDuration, true) : '0j';
+          const durStr = validHours > 0 ? formatDurationIndo(validHours, true) : '0j';
           const izinStr = rep?.status_izin && rep.status_izin !== 'Normal' ? ` - ${rep.status_izin}` : '';
           under4hDates.push(`${dateFmt} (${durStr}${izinStr})`);
         }
@@ -1446,6 +1544,13 @@ export const getPenaltyAudit = async (req, res) => {
           kategori: rep ? rep.kategori : (isSunday ? 'Hari Libur (Minggu)' : 'Tidak Ada Laporan'),
           rawLiveDuration: rawDuration,
           liveDuration: validHours,
+          allocatedIn,
+          allocatedOut,
+          allocatedInHours,
+          allocatedOutHours,
+          excessHours,
+          excessRemaining,
+          shortageRemaining,
           dayEarnings,
           submittedAt: rep?.created_at || null,
           submittedTimeWib,
@@ -1753,6 +1858,241 @@ export const toggleStreamerVerification = async (req, res) => {
   } catch (err) {
     console.error('[Finance toggleStreamerVerification] Error:', err);
     res.status(500).json({ message: 'Gagal mengubah status verifikasi streamer' });
+  }
+};
+
+export const allocateExcessHours = async (req, res) => {
+  try {
+    await ensureAllocationsTable(pool);
+    const { streamerId, sourceDate, targetDate, hours, notes } = req.body;
+
+    if (!streamerId || !sourceDate || !targetDate || !hours) {
+      return res.status(400).json({ message: 'streamerId, sourceDate, targetDate, dan hours wajib diisi' });
+    }
+    if (sourceDate === targetDate) {
+      return res.status(400).json({ message: 'Tanggal sumber dan tanggal tujuan tidak boleh sama' });
+    }
+
+    const reqHours = parseFloat(parseFloat(hours).toFixed(2));
+    if (isNaN(reqHours) || reqHours <= 0) {
+      return res.status(400).json({ message: 'Jumlah jam alokasi harus lebih dari 0' });
+    }
+
+    // Fetch max daily valid hours rule
+    let maxDaily = DEFAULT_FINANCE_RULES.maxDailyValidHours || 4.0;
+    try {
+      const rulesRes = await pool.query("SELECT value FROM config WHERE key = 'finance_rules'");
+      if (rulesRes.rows.length > 0 && rulesRes.rows[0].value) {
+        const parsed = JSON.parse(rulesRes.rows[0].value);
+        if (parsed.maxDailyValidHours) maxDaily = parseFloat(parsed.maxDailyValidHours);
+      }
+    } catch (e) {}
+
+    // Validate remaining excess on sourceDate
+    const [srcRepRes, srcOutRes, tgtRepRes, tgtInRes] = await Promise.all([
+      pool.query(
+        `SELECT reported_live_duration, live_duration FROM daily_reports WHERE streamer_id = $1 AND tanggal = $2::date`,
+        [streamerId, sourceDate]
+      ),
+      pool.query(
+        `SELECT COALESCE(SUM(hours), 0)::numeric AS used FROM live_hour_allocations WHERE streamer_id = $1 AND source_date = $2::date`,
+        [streamerId, sourceDate]
+      ),
+      pool.query(
+        `SELECT reported_live_duration, live_duration FROM daily_reports WHERE streamer_id = $1 AND tanggal = $2::date`,
+        [streamerId, targetDate]
+      ),
+      pool.query(
+        `SELECT COALESCE(SUM(hours), 0)::numeric AS received FROM live_hour_allocations WHERE streamer_id = $1 AND target_date = $2::date`,
+        [streamerId, targetDate]
+      ),
+    ]);
+
+    const srcRow = srcRepRes.rows[0];
+    const srcRaw = srcRow
+      ? (srcRow.reported_live_duration !== null && srcRow.reported_live_duration !== undefined
+          ? parseFloat(srcRow.reported_live_duration)
+          : parseFloat(srcRow.live_duration || 0))
+      : 0;
+    const srcUsed = parseFloat(srcOutRes.rows[0]?.used || 0);
+    const srcAvailable = Math.max(0, parseFloat((Math.max(0, srcRaw - maxDaily) - srcUsed).toFixed(2)));
+
+    if (reqHours > srcAvailable + 0.01) {
+      return res.status(400).json({
+        message: `Kelebihan jam tersisa di tgl ${formatShortDateIndo(sourceDate)} hanya ${formatDurationIndo(srcAvailable, true)}.`
+      });
+    }
+
+    const tgtRow = tgtRepRes.rows[0];
+    const tgtRaw = tgtRow
+      ? (tgtRow.reported_live_duration !== null && tgtRow.reported_live_duration !== undefined
+          ? parseFloat(tgtRow.reported_live_duration)
+          : parseFloat(tgtRow.live_duration || 0))
+      : 0;
+    const tgtReceived = parseFloat(tgtInRes.rows[0]?.received || 0);
+    const tgtNeeded = Math.max(0, parseFloat((maxDaily - (tgtRaw + tgtReceived)).toFixed(2)));
+
+    if (reqHours > tgtNeeded + 0.01) {
+      return res.status(400).json({
+        message: `Tgl ${formatShortDateIndo(targetDate)} hanya membutuhkan maksimal ${formatDurationIndo(tgtNeeded, true)} lagi untuk mencapai ${maxDaily} jam.`
+      });
+    }
+
+    const finalHours = Math.min(reqHours, srcAvailable, tgtNeeded);
+    const insertRes = await pool.query(`
+      INSERT INTO live_hour_allocations (streamer_id, source_date, target_date, hours, notes)
+      VALUES ($1, $2::date, $3::date, $4, $5)
+      RETURNING *
+    `, [streamerId, sourceDate, targetDate, finalHours, notes || '']);
+
+    res.status(201).json({
+      success: true,
+      message: `Berhasil mengalokasikan ${formatDurationIndo(finalHours, true)} dari ${formatShortDateIndo(sourceDate)} ke ${formatShortDateIndo(targetDate)}`,
+      allocation: insertRes.rows[0]
+    });
+  } catch (err) {
+    console.error('[Finance allocateExcessHours] Error:', err);
+    res.status(500).json({ message: 'Gagal mengalokasikan kelebihan jam live' });
+  }
+};
+
+export const deleteHourAllocation = async (req, res) => {
+  try {
+    await ensureAllocationsTable(pool);
+    const { id } = req.params;
+    const delRes = await pool.query(
+      `DELETE FROM live_hour_allocations WHERE id = $1 RETURNING *`,
+      [id]
+    );
+    if (delRes.rows.length === 0) {
+      return res.status(404).json({ message: 'Data alokasi tidak ditemukan' });
+    }
+    res.json({ success: true, message: 'Alokasi jam berhasil dibatalkan' });
+  } catch (err) {
+    console.error('[Finance deleteHourAllocation] Error:', err);
+    res.status(500).json({ message: 'Gagal membatalkan alokasi jam' });
+  }
+};
+
+export const autoAllocateExcessHours = async (req, res) => {
+  const client = await pool.connect();
+  try {
+    await ensureAllocationsTable(client);
+    const { streamerId, startDate, endDate } = req.body;
+    if (!streamerId || !startDate || !endDate) {
+      return res.status(400).json({ message: 'streamerId, startDate, dan endDate wajib diisi' });
+    }
+
+    let maxDaily = DEFAULT_FINANCE_RULES.maxDailyValidHours || 4.0;
+    try {
+      const rulesRes = await client.query("SELECT value FROM config WHERE key = 'finance_rules'");
+      if (rulesRes.rows.length > 0 && rulesRes.rows[0].value) {
+        const parsed = JSON.parse(rulesRes.rows[0].value);
+        if (parsed.maxDailyValidHours) maxDaily = parseFloat(parsed.maxDailyValidHours);
+      }
+    } catch (e) {}
+
+    const [reportsRes, allocRes] = await Promise.all([
+      client.query(`
+        SELECT TO_CHAR(tanggal, 'YYYY-MM-DD') AS tanggal, reported_live_duration, live_duration
+        FROM daily_reports
+        WHERE streamer_id = $1 AND tanggal >= $2::date AND tanggal <= $3::date
+      `, [streamerId, startDate, endDate]),
+      client.query(`
+        SELECT TO_CHAR(source_date, 'YYYY-MM-DD') AS source_date, TO_CHAR(target_date, 'YYYY-MM-DD') AS target_date, hours
+        FROM live_hour_allocations
+        WHERE streamer_id = $1
+          AND ((source_date >= $2::date AND source_date <= $3::date)
+            OR (target_date >= $2::date AND target_date <= $3::date))
+      `, [streamerId, startDate, endDate]),
+    ]);
+
+    const repMap = {};
+    for (const r of reportsRes.rows) {
+      repMap[r.tanggal] = r.reported_live_duration !== null && r.reported_live_duration !== undefined
+        ? parseFloat(r.reported_live_duration)
+        : parseFloat(r.live_duration || 0);
+    }
+
+    const usedOut = {};
+    const recvIn = {};
+    for (const a of allocRes.rows) {
+      usedOut[a.source_date] = (usedOut[a.source_date] || 0) + parseFloat(a.hours || 0);
+      recvIn[a.target_date] = (recvIn[a.target_date] || 0) + parseFloat(a.hours || 0);
+    }
+
+    // Build excess pool (sources) and shortage list (targets, non-Sunday only)
+    const sources = [];
+    const targets = [];
+    let curr = new Date(startDate + 'T12:00:00');
+    const end = new Date(endDate + 'T12:00:00');
+    while (curr <= end) {
+      const y = curr.getFullYear();
+      const m = String(curr.getMonth() + 1).padStart(2, '0');
+      const d = String(curr.getDate()).padStart(2, '0');
+      const dateStr = `${y}-${m}-${d}`;
+      const isSunday = curr.getDay() === 0;
+      const raw = repMap[dateStr] || 0;
+
+      const excessAvail = parseFloat((Math.max(0, raw - maxDaily) - (usedOut[dateStr] || 0)).toFixed(2));
+      if (excessAvail > 0) {
+        sources.push({ dateStr, remaining: excessAvail });
+      }
+
+      if (!isSunday) {
+        const eff = raw + (recvIn[dateStr] || 0);
+        const need = parseFloat(Math.max(0, maxDaily - eff).toFixed(2));
+        if (need > 0) {
+          targets.push({ dateStr, need });
+        }
+      }
+      curr.setDate(curr.getDate() + 1);
+    }
+
+    if (sources.length === 0) {
+      return res.json({ success: true, createdCount: 0, message: 'Tidak ada sisa kelebihan jam (>4j) untuk dialokasikan.' });
+    }
+    if (targets.length === 0) {
+      return res.json({ success: true, createdCount: 0, message: 'Semua hari kerja sudah memenuhi 4 jam.' });
+    }
+
+    await client.query('BEGIN');
+    let createdCount = 0;
+    let totalAllocated = 0;
+
+    for (const tgt of targets) {
+      for (const src of sources) {
+        if (tgt.need <= 0) break;
+        if (src.remaining <= 0 || src.dateStr === tgt.dateStr) continue;
+        const take = parseFloat(Math.min(src.remaining, tgt.need).toFixed(2));
+        if (take <= 0) continue;
+
+        await client.query(`
+          INSERT INTO live_hour_allocations (streamer_id, source_date, target_date, hours, notes)
+          VALUES ($1, $2::date, $3::date, $4, 'Auto-alokasi kelebihan jam')
+        `, [streamerId, src.dateStr, tgt.dateStr, take]);
+
+        src.remaining = parseFloat((src.remaining - take).toFixed(2));
+        tgt.need = parseFloat((tgt.need - take).toFixed(2));
+        createdCount++;
+        totalAllocated = parseFloat((totalAllocated + take).toFixed(2));
+      }
+    }
+
+    await client.query('COMMIT');
+
+    res.json({
+      success: true,
+      createdCount,
+      totalAllocated,
+      message: `Berhasil auto-alokasi ${formatDurationIndo(totalAllocated, true)} (${createdCount} alokasi tercatat).`
+    });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    console.error('[Finance autoAllocateExcessHours] Error:', err);
+    res.status(500).json({ message: 'Gagal melakukan auto-alokasi kelebihan jam' });
+  } finally {
+    client.release();
   }
 };
 

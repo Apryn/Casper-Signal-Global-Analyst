@@ -24,6 +24,9 @@ import {
   toggleDailyExcusedStatus,
   updateDailyLiveDuration,
   toggleStreamerVerification,
+  allocateExcessHours,
+  deleteHourAllocation,
+  autoAllocateExcessHours,
   getFinanceRules,
   updateFinanceRules,
   syncAuditToPeriod
@@ -48,6 +51,9 @@ router.post('/penalty-audit/adjust', saveSalaryAdjustment);
 router.post('/penalty-audit/toggle-excuse', toggleDailyExcusedStatus);
 router.post('/penalty-audit/update-duration', updateDailyLiveDuration);
 router.post('/penalty-audit/toggle-verify', toggleStreamerVerification);
+router.post('/penalty-audit/allocate-hours', allocateExcessHours);
+router.post('/penalty-audit/auto-allocate', autoAllocateExcessHours);
+router.delete('/penalty-audit/allocate-hours/:id', deleteHourAllocation);
 
 // 3. Payroll Profiles
 router.get('/profiles', getProfiles);

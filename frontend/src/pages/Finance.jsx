@@ -126,6 +126,10 @@ const Finance = () => {
   const [savingAdjStreamerId, setSavingAdjStreamerId] = useState(null);
   const [viewingRawMessage, setViewingRawMessage] = useState(null);
 
+  // Excess Live Hours Allocation Modal
+  const [allocModalState, setAllocModalState] = useState(null); // { sourceDay, targetDate, hoursInput, notes }
+  const [allocSaving, setAllocSaving] = useState(false);
+
   // Custom Adjustment Modal (Bonus / Kasbon)
   const [editingCustomAdjStreamer, setEditingCustomAdjStreamer] = useState(null);
   const [customAdjForm, setCustomAdjForm] = useState({ custom_bonus: '', custom_deduction: '', notes: '' });
@@ -732,6 +736,86 @@ const Finance = () => {
       await fetchPenaltyAudit();
     } catch (err) {
       alert(err.response?.data?.message || 'Gagal mengubah durasi live');
+    }
+  };
+
+  const handleOpenAllocModal = (sourceDay) => {
+    if (!drilldownStreamer) return;
+    const shortageDays = (drilldownStreamer.dailyBreakdown || []).filter(
+      (d) => !d.isSunday && d.dateStr !== sourceDay.dateStr && (d.shortageRemaining || 0) > 0
+    );
+    if (shortageDays.length === 0) {
+      alert('Semua hari kerja di periode ini sudah penuh 4 jam. Tidak ada hari kurang jam untuk diisi.');
+      return;
+    }
+    const defaultTarget = shortageDays[0];
+    const defaultHours = Math.min(sourceDay.excessRemaining || 0, defaultTarget.shortageRemaining || 0);
+    setAllocModalState({
+      sourceDay,
+      targetDate: defaultTarget.dateStr,
+      hoursInput: formatDurationIndo(defaultHours),
+      notes: ''
+    });
+  };
+
+  const handleSubmitAllocation = async (e) => {
+    e.preventDefault();
+    if (!drilldownStreamer || !allocModalState) return;
+    const parsedHours = parseDurationInput(allocModalState.hoursInput);
+    if (isNaN(parsedHours) || parsedHours <= 0) {
+      alert('Format jam tidak valid. Contoh: "1 jam 30 menit", "30 menit", atau "1.5".');
+      return;
+    }
+    try {
+      setAllocSaving(true);
+      await api.post('/finance/penalty-audit/allocate-hours', {
+        streamerId: drilldownStreamer.streamerId,
+        sourceDate: allocModalState.sourceDay.dateStr,
+        targetDate: allocModalState.targetDate,
+        hours: parsedHours,
+        notes: allocModalState.notes || ''
+      });
+      setAllocModalState(null);
+      await fetchPenaltyAudit();
+    } catch (err) {
+      alert(err.response?.data?.message || 'Gagal mengalokasikan kelebihan jam');
+    } finally {
+      setAllocSaving(false);
+    }
+  };
+
+  const handleDeleteAllocation = async (allocId) => {
+    if (!window.confirm('Batalkan alokasi kelebihan jam ini? Jam akan kembali ke hari sumbernya.')) return;
+    try {
+      await api.delete(`/finance/penalty-audit/allocate-hours/${allocId}`);
+      await fetchPenaltyAudit();
+    } catch (err) {
+      alert(err.response?.data?.message || 'Gagal membatalkan alokasi');
+    }
+  };
+
+  const handleAutoAllocateExcess = async () => {
+    if (!drilldownStreamer) return;
+    if (
+      !window.confirm(
+        `Auto-alokasikan semua sisa kelebihan jam (>4j) milik ${drilldownStreamer.nama} ke hari-hari kurang/tidak live di periode ${auditStartDate} s/d ${auditEndDate}?\n\nSetiap alokasi akan tetap mencatat asal tanggalnya secara jelas dan bisa dibatalkan kapan saja.`
+      )
+    ) {
+      return;
+    }
+    try {
+      setAllocSaving(true);
+      const res = await api.post('/finance/penalty-audit/auto-allocate', {
+        streamerId: drilldownStreamer.streamerId,
+        startDate: auditStartDate,
+        endDate: auditEndDate
+      });
+      await fetchPenaltyAudit();
+      if (res.data?.message) alert(res.data.message);
+    } catch (err) {
+      alert(err.response?.data?.message || 'Gagal melakukan auto-alokasi');
+    } finally {
+      setAllocSaving(false);
     }
   };
 
@@ -1424,6 +1508,7 @@ const Finance = () => {
     const monthLabel = formatMonthName(monthlyReportData.month);
     const p15Title = monthlyReportData.period15?.title || 'Gaji Tgl 15';
     const p1Title = monthlyReportData.period1?.title || 'Gaji Tgl 1';
+    const logoUrl = `${window.location.origin}/logo-pt-prodigy.jpg`;
 
     const getWorkNotes = (r) => {
       const notesList = [];
@@ -1465,103 +1550,99 @@ const Finance = () => {
 
       return `
         <div class="slip">
-          <div class="slip-header">
-            <div>
-              <div class="company-name">CASPER SIGNAL GLOBAL ANALYST</div>
-              <div class="slip-title">SLIP GAJI BULANAN — ${monthLabel.toUpperCase()}</div>
+          <div>
+            <div class="slip-header">
+              <div class="brand-wrap">
+                <div class="pt-logo-wrap">
+                  <img src="${logoUrl}" alt="PT. Prodigy Karya Media" class="pt-logo" />
+                </div>
+                <div>
+                  <div class="company-name">PT. PRODIGY KARYA MEDIA</div>
+                  <div class="slip-title">SLIP GAJI BULANAN — ${monthLabel.toUpperCase()}</div>
+                </div>
+              </div>
+              <div style="text-align:right;">
+                <span class="pay-badge ${isMess ? 'pay-cash' : 'pay-tf'}">
+                  ${isMess ? '💵 TUNAI / CASH' : '🏦 TRANSFER BANK'}
+                </span>
+                <div class="slip-date">Tgl Cetak: ${todayStr}</div>
+              </div>
             </div>
-            <div style="text-align:right;">
-              <span class="pay-badge ${isMess ? 'pay-cash' : 'pay-tf'}">
-                ${isMess ? '💵 TUNAI / CASH (MESS)' : '🏦 TRANSFER BANK'}
-              </span>
-              <div class="slip-date">Tgl Cetak: ${todayStr}</div>
+
+            <div class="info-grid">
+              <div>
+                <span class="lbl">Nama Penerima</span>
+                <span class="val">: <strong>${r.recipient_name}</strong> <span class="role-tag">${r.role}</span></span>
+              </div>
+              <div>
+                <span class="lbl">${isMess ? 'Metode Bayar' : 'Rekening Tujuan'}</span>
+                <span class="val">: ${
+                  isMess
+                    ? '<strong>Tunai / Cash</strong>'
+                    : `<strong>${r.bank_name || 'BCA'}</strong> ${r.bank_account_number || '-'} (a/n ${r.bank_account_holder || r.recipient_name})`
+                }</span>
+              </div>
+            </div>
+
+            <table class="slip-table">
+              <thead>
+                <tr>
+                  <th style="width:34%;">Komponen Gaji</th>
+                  <th style="text-align:right;width:22%;">Gaji Tgl 15</th>
+                  <th style="text-align:right;width:22%;">Gaji Tgl 1</th>
+                  <th style="text-align:right;width:22%;background:#e2e8f0;">Total 1 Bulan</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Gaji Pokok</td>
+                  <td class="num">${d15 ? formatRupiah(d15.base_amount) : '-'}</td>
+                  <td class="num">${d1 ? formatRupiah(d1.base_amount) : '-'}</td>
+                  <td class="num bold">${formatRupiah(r.total_base)}</td>
+                </tr>
+                ${hasBonus ? `
+                <tr>
+                  <td>Tambahan / Bonus</td>
+                  <td class="num pos">${d15 && d15.bonus_amount > 0 ? `+${formatRupiah(d15.bonus_amount)}` : '-'}</td>
+                  <td class="num pos">${d1 && d1.bonus_amount > 0 ? `+${formatRupiah(d1.bonus_amount)}` : '-'}</td>
+                  <td class="num pos bold">+${formatRupiah(r.total_bonus)}</td>
+                </tr>
+                ` : ''}
+                ${hasDeduction ? `
+                <tr>
+                  <td>Potongan / Denda / Kasbon</td>
+                  <td class="num neg">${d15 && d15.deduction_amount > 0 ? `-${formatRupiah(d15.deduction_amount)}` : '-'}</td>
+                  <td class="num neg">${d1 && d1.deduction_amount > 0 ? `-${formatRupiah(d1.deduction_amount)}` : '-'}</td>
+                  <td class="num neg bold">-${formatRupiah(r.total_deduction)}</td>
+                </tr>
+                ` : ''}
+                ${hasMess ? `
+                <tr>
+                  <td>Potongan Akomodasi / Fasilitas</td>
+                  <td class="num warn">${d15 && d15.mess_deduction > 0 ? `-${formatRupiah(d15.mess_deduction)}` : '-'}</td>
+                  <td class="num warn">${d1 && d1.mess_deduction > 0 ? `-${formatRupiah(d1.mess_deduction)}` : '-'}</td>
+                  <td class="num warn bold">-${formatRupiah(r.total_mess)}</td>
+                </tr>
+                ` : ''}
+                <tr class="total-row">
+                  <td>TOTAL GAJI DITERIMA</td>
+                  <td class="num">${d15 ? `${formatRupiah(d15.final_amount)}${statusTag(d15)}` : '-'}</td>
+                  <td class="num">${d1 ? `${formatRupiah(d1.final_amount)}${statusTag(d1)}` : '-'}</td>
+                  <td class="num grand">${formatRupiah(r.total_final)}</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div class="work-notes">
+              <div><strong>Rincian Pekerjaan &amp; Keterangan:</strong> ${notesText || `${p15Title} & ${p1Title}`}</div>
+              ${under4h ? `<div style="margin-top:2px;color:#b45309;"><strong>Kurang Jam (&lt;4j):</strong> ${under4h}</div>` : ''}
             </div>
           </div>
 
-          <div class="info-grid">
-            <div>
-              <span class="lbl">Nama Penerima</span>
-              <span class="val">: <strong>${r.recipient_name}</strong> <span class="role-tag">${r.role}</span></span>
-            </div>
-            <div>
-              <span class="lbl">${isMess ? 'Metode Bayar' : 'Rekening Tujuan'}</span>
-              <span class="val">: ${
-                isMess
-                  ? '<strong>Tunai / Cash (Penghuni Mess)</strong>'
-                  : `<strong>${r.bank_name || 'BCA'}</strong> ${r.bank_account_number || '-'} (a/n ${r.bank_account_holder || r.recipient_name})`
-              }</span>
-            </div>
-          </div>
-
-          <table class="slip-table">
-            <thead>
-              <tr>
-                <th style="width:34%;">Komponen Gaji</th>
-                <th style="text-align:right;width:22%;">Gaji Tgl 15</th>
-                <th style="text-align:right;width:22%;">Gaji Tgl 1</th>
-                <th style="text-align:right;width:22%;background:#e2e8f0;">Total 1 Bulan</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Gaji Pokok</td>
-                <td class="num">${d15 ? formatRupiah(d15.base_amount) : '-'}</td>
-                <td class="num">${d1 ? formatRupiah(d1.base_amount) : '-'}</td>
-                <td class="num bold">${formatRupiah(r.total_base)}</td>
-              </tr>
-              ${hasBonus ? `
-              <tr>
-                <td>Tambahan / Bonus</td>
-                <td class="num pos">${d15 && d15.bonus_amount > 0 ? `+${formatRupiah(d15.bonus_amount)}` : '-'}</td>
-                <td class="num pos">${d1 && d1.bonus_amount > 0 ? `+${formatRupiah(d1.bonus_amount)}` : '-'}</td>
-                <td class="num pos bold">+${formatRupiah(r.total_bonus)}</td>
-              </tr>
-              ` : ''}
-              ${hasDeduction ? `
-              <tr>
-                <td>Potongan / Denda / Kasbon</td>
-                <td class="num neg">${d15 && d15.deduction_amount > 0 ? `-${formatRupiah(d15.deduction_amount)}` : '-'}</td>
-                <td class="num neg">${d1 && d1.deduction_amount > 0 ? `-${formatRupiah(d1.deduction_amount)}` : '-'}</td>
-                <td class="num neg bold">-${formatRupiah(r.total_deduction)}</td>
-              </tr>
-              ` : ''}
-              ${hasMess ? `
-              <tr>
-                <td>Potongan Mess</td>
-                <td class="num warn">${d15 && d15.mess_deduction > 0 ? `-${formatRupiah(d15.mess_deduction)}` : '-'}</td>
-                <td class="num warn">${d1 && d1.mess_deduction > 0 ? `-${formatRupiah(d1.mess_deduction)}` : '-'}</td>
-                <td class="num warn bold">-${formatRupiah(r.total_mess)}</td>
-              </tr>
-              ` : ''}
-              <tr class="total-row">
-                <td>TOTAL GAJI DITERIMA</td>
-                <td class="num">${d15 ? `${formatRupiah(d15.final_amount)}${statusTag(d15)}` : '-'}</td>
-                <td class="num">${d1 ? `${formatRupiah(d1.final_amount)}${statusTag(d1)}` : '-'}</td>
-                <td class="num grand">${formatRupiah(r.total_final)}</td>
-              </tr>
-            </tbody>
-          </table>
-
-          <div class="work-notes">
-            <div><strong>Rincian Pekerjaan &amp; Keterangan:</strong> ${notesText || `${p15Title} & ${p1Title}`}</div>
-            ${under4h ? `<div style="margin-top:2px;color:#b45309;"><strong>Kurang Jam (&lt;4j):</strong> ${under4h}</div>` : ''}
-          </div>
-
-          <div class="sign-row">
-            <div class="sign-box">
-              <div class="sign-title">Diterima Oleh,</div>
-              <div class="sign-space"></div>
-              <div class="sign-line">${r.recipient_name}</div>
-              <div class="sign-sub">${r.role}</div>
-            </div>
-            <div class="stamp-box">
+          <div class="stamp-footer">
+            <div class="stamp-block">
               <div class="stamp-circle">STEMPEL<br/>PT</div>
-            </div>
-            <div class="sign-box">
-              <div class="sign-title">Disetujui / Finance,</div>
-              <div class="sign-space"></div>
-              <div class="sign-line">Finance Casper Signal</div>
-              <div class="sign-sub">Casper Signal Global Analyst</div>
+              <div class="stamp-pt-name">PT. PRODIGY KARYA MEDIA</div>
             </div>
           </div>
         </div>
@@ -1639,13 +1720,34 @@ const Finance = () => {
             .slip-header {
               display: flex;
               justify-content: space-between;
-              align-items: flex-start;
+              align-items: center;
               border-bottom: 2px solid #0f172a;
-              padding-bottom: 4px;
-              margin-bottom: 5px;
+              padding-bottom: 5px;
+              margin-bottom: 6px;
+            }
+            .brand-wrap {
+              display: flex;
+              align-items: center;
+              gap: 8px;
+            }
+            .pt-logo-wrap {
+              width: 44px;
+              height: 44px;
+              overflow: hidden;
+              border-radius: 4px;
+              display: flex;
+              align-items: center;
+              justify-content: center;
+              flex-shrink: 0;
+            }
+            .pt-logo {
+              width: 100%;
+              height: 100%;
+              object-fit: cover;
+              transform: scale(1.55);
             }
             .company-name {
-              font-size: 11px;
+              font-size: 11.5px;
               font-weight: 900;
               letter-spacing: 0.4px;
               color: #0f172a;
@@ -1749,34 +1851,23 @@ const Finance = () => {
               line-height: 1.35;
               margin-bottom: 5px;
             }
-            .sign-row {
-              display: grid;
-              grid-template-columns: 1fr 0.85fr 1fr;
-              align-items: end;
-              gap: 8px;
-              margin-top: auto;
-              padding-top: 2px;
-            }
-            .sign-box { text-align: center; }
-            .sign-title { font-size: 7.5px; color: #475569; font-weight: 600; }
-            .sign-space { height: 15mm; }
-            .sign-line {
-              border-top: 1px solid #334155;
-              padding-top: 2px;
-              font-size: 8px;
-              font-weight: 800;
-              color: #0f172a;
-            }
-            .sign-sub { font-size: 7px; color: #64748b; }
-            .stamp-box {
+            .stamp-footer {
               display: flex;
+              justify-content: flex-end;
+              align-items: flex-end;
+              margin-top: auto;
+              padding-top: 4px;
+              padding-right: 4mm;
+            }
+            .stamp-block {
+              display: flex;
+              flex-direction: column;
               align-items: center;
-              justify-content: center;
-              height: 100%;
+              gap: 3px;
             }
             .stamp-circle {
-              width: 21mm;
-              height: 21mm;
+              width: 24mm;
+              height: 24mm;
               border: 1px dashed #cbd5e1;
               border-radius: 50%;
               display: flex;
@@ -1787,6 +1878,12 @@ const Finance = () => {
               font-weight: 700;
               color: #cbd5e1;
               letter-spacing: 0.5px;
+            }
+            .stamp-pt-name {
+              font-size: 7.5px;
+              font-weight: 800;
+              color: #334155;
+              letter-spacing: 0.3px;
             }
             @media print {
               @page { size: A4 portrait; margin: 6mm 10mm; }
@@ -5680,46 +5777,103 @@ const Finance = () => {
 
                         {/* 2. Aktivitas & Durasi Asli */}
                         <td className="py-2.5 px-3">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            {day.rawLiveDuration > 0 ? (
-                              <span className="inline-flex items-center gap-1.5 font-medium text-xs text-white">
-                                <span>Live {formatDurationIndo(day.rawLiveDuration)}</span>
-                                {Math.round((day.rawLiveDuration - 4.0) * 60) > 0 && (
-                                  <span className="text-[10px] text-amber-400">(Kelebihan {formatDurationIndo(day.rawLiveDuration - 4.0, true)})</span>
-                                )}
-                              </span>
-                            ) : day.isSunday ? (
-                              <span className="text-slate-500 text-xs">Libur Rutin</span>
-                            ) : (
-                              <span className="text-slate-400 text-xs">Tidak Live</span>
+                          <div className="flex flex-col gap-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              {day.rawLiveDuration > 0 ? (
+                                <span className="inline-flex items-center gap-1.5 font-medium text-xs text-white flex-wrap">
+                                  <span>Live {formatDurationIndo(day.rawLiveDuration)}</span>
+                                  {(day.excessRemaining || 0) > 0 && (
+                                    <>
+                                      <span className="text-[10px] text-amber-400">
+                                        (Kelebihan {formatDurationIndo(day.excessRemaining, true)})
+                                      </span>
+                                      <button
+                                        onClick={() => handleOpenAllocModal(day)}
+                                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-400 text-amber-300 hover:text-black border border-amber-500/40 text-[10px] font-bold transition-colors cursor-pointer"
+                                        title="Pindahkan sisa kelebihan jam ke hari yang kurang / tidak live"
+                                      >
+                                        ↪ Alokasikan
+                                      </button>
+                                    </>
+                                  )}
+                                </span>
+                              ) : day.isSunday ? (
+                                <span className="text-slate-500 text-xs">Libur Rutin</span>
+                              ) : (
+                                <span className="text-slate-400 text-xs">Tidak Live</span>
+                              )}
+
+                              {/* Quick Edit Durasi Link */}
+                              <button
+                                onClick={() => handleUpdateDailyLiveDuration(day)}
+                                className="text-[10px] text-slate-500 hover:text-indigo-400 hover:underline flex items-center gap-0.5 ml-1 transition-colors"
+                                title="Ubah durasi live"
+                              >
+                                <Edit3 className="h-2.5 w-2.5" />
+                                <span>Edit</span>
+                              </button>
+
+                              {/* Timestamp / Bot Chat button */}
+                              {day.rawMessage && day.rawMessage !== '[Manual Input]' && (
+                                <button
+                                  onClick={() =>
+                                    setViewingRawMessage({
+                                      date: day.shortDate,
+                                      streamer: drilldownStreamer.nama,
+                                      message: day.rawMessage,
+                                      time: formatSubmittedAt(day.submittedAt),
+                                    })
+                                  }
+                                  className="text-[10px] text-indigo-400/80 hover:text-indigo-300 underline font-mono ml-auto"
+                                  title="Lihat pesan bot asli"
+                                >
+                                  [Chat Bot]
+                                </button>
+                              )}
+                            </div>
+
+                            {/* Badges: Tambahan jam yang DITERIMA dari hari lain */}
+                            {day.allocatedIn?.length > 0 && (
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {day.allocatedIn.map((al) => (
+                                  <span
+                                    key={al.id}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-950/50 text-cyan-300 border border-cyan-500/30 text-[10px] font-semibold"
+                                    title={al.notes || `Tambahan jam diambil dari kelebihan tgl ${al.sourceShortDate}`}
+                                  >
+                                    <span>+{formatDurationIndo(al.hours, true)} dari {al.sourceShortDate}</span>
+                                    <button
+                                      onClick={() => handleDeleteAllocation(al.id)}
+                                      className="text-cyan-400/70 hover:text-rose-400 font-bold ml-0.5 cursor-pointer"
+                                      title="Batalkan alokasi ini"
+                                    >
+                                      ×
+                                    </button>
+                                  </span>
+                                ))}
+                              </div>
                             )}
 
-                            {/* Quick Edit Durasi Link */}
-                            <button
-                              onClick={() => handleUpdateDailyLiveDuration(day)}
-                              className="text-[10px] text-slate-500 hover:text-indigo-400 hover:underline flex items-center gap-0.5 ml-1 transition-colors"
-                              title="Ubah durasi live"
-                            >
-                              <Edit3 className="h-2.5 w-2.5" />
-                              <span>Edit</span>
-                            </button>
-
-                            {/* Timestamp / Bot Chat button */}
-                            {day.rawMessage && day.rawMessage !== '[Manual Input]' && (
-                              <button
-                                onClick={() =>
-                                  setViewingRawMessage({
-                                    date: day.shortDate,
-                                    streamer: drilldownStreamer.nama,
-                                    message: day.rawMessage,
-                                    time: formatSubmittedAt(day.submittedAt),
-                                  })
-                                }
-                                className="text-[10px] text-indigo-400/80 hover:text-indigo-300 underline font-mono ml-auto"
-                                title="Lihat pesan bot asli"
-                              >
-                                [Chat Bot]
-                              </button>
+                            {/* Badges: Kelebihan jam yang DIALOKASIKAN ke hari lain */}
+                            {day.allocatedOut?.length > 0 && (
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {day.allocatedOut.map((al) => (
+                                  <span
+                                    key={al.id}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-950/50 text-indigo-300 border border-indigo-500/30 text-[10px] font-medium"
+                                    title={al.notes || `Kelebihan jam dipindahkan ke tgl ${al.targetShortDate}`}
+                                  >
+                                    <span>→ {formatDurationIndo(al.hours, true)} ke {al.targetShortDate}</span>
+                                    <button
+                                      onClick={() => handleDeleteAllocation(al.id)}
+                                      className="text-indigo-400/70 hover:text-rose-400 font-bold ml-0.5 cursor-pointer"
+                                      title="Batalkan alokasi ini"
+                                    >
+                                      ×
+                                    </button>
+                                  </span>
+                                ))}
+                              </div>
                             )}
                           </div>
                         </td>
@@ -5813,6 +5967,19 @@ const Finance = () => {
                   <span>Salin Slip WA</span>
                 </button>
 
+                {drilldownStreamer.dailyBreakdown?.some((d) => (d.excessRemaining || 0) > 0) &&
+                  drilldownStreamer.dailyBreakdown?.some((d) => !d.isSunday && (d.shortageRemaining || 0) > 0) && (
+                    <button
+                      onClick={handleAutoAllocateExcess}
+                      disabled={allocSaving}
+                      className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold text-amber-300 bg-amber-950/40 border border-amber-500/30 hover:bg-amber-400 hover:text-black transition-all disabled:opacity-50"
+                      title="Otomatis pindahkan semua sisa kelebihan jam (>4j) ke hari kurang / tidak live dengan catatan sumber tanggal"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>{allocSaving ? 'Memproses...' : 'Auto-Alokasi Kelebihan Jam'}</span>
+                    </button>
+                  )}
+
                 <button
                   onClick={() => handleToggleVerify(drilldownStreamer)}
                   className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all border ${
@@ -5842,6 +6009,133 @@ const Finance = () => {
                 Tutup
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL AUDIT 1B: ALOKASI KELEBIHAN JAM LIVE */}
+      {allocModalState && drilldownStreamer && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs animate-fade-in">
+          <div className="w-full max-w-md bg-[#0c101d] border-2 border-amber-500/40 rounded-2xl p-6 shadow-2xl text-slate-200">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+              <div>
+                <h3 className="text-sm font-extrabold text-amber-300 uppercase tracking-wide">
+                  ↪ Alokasikan Kelebihan Jam Live
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Streamer: <strong className="text-white">{drilldownStreamer.nama}</strong>
+                </p>
+              </div>
+              <button
+                onClick={() => setAllocModalState(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitAllocation} className="space-y-4 text-xs">
+              <div className="p-3 rounded-xl bg-amber-950/20 border border-amber-500/30 flex items-center justify-between">
+                <div>
+                  <div className="text-[10px] uppercase font-bold text-amber-400">Sumber Kelebihan</div>
+                  <div className="text-sm font-bold text-white">{allocModalState.sourceDay.shortDate}</div>
+                </div>
+                <div className="text-right">
+                  <div className="text-[10px] text-slate-400">Sisa Tersedia</div>
+                  <div className="text-sm font-extrabold text-amber-300 font-mono">
+                    {formatDurationIndo(allocModalState.sourceDay.excessRemaining)}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 mb-1.5">
+                  Pilih Hari Tujuan (Kurang / Tidak Live)
+                </label>
+                <select
+                  value={allocModalState.targetDate}
+                  onChange={(e) => {
+                    const newTargetDate = e.target.value;
+                    const tgtDay = (drilldownStreamer.dailyBreakdown || []).find(
+                      (d) => d.dateStr === newTargetDate
+                    );
+                    const suggested = Math.min(
+                      allocModalState.sourceDay.excessRemaining || 0,
+                      tgtDay?.shortageRemaining || 0
+                    );
+                    setAllocModalState((prev) => ({
+                      ...prev,
+                      targetDate: newTargetDate,
+                      hoursInput: formatDurationIndo(suggested)
+                    }));
+                  }}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
+                >
+                  {(drilldownStreamer.dailyBreakdown || [])
+                    .filter(
+                      (d) =>
+                        !d.isSunday &&
+                        d.dateStr !== allocModalState.sourceDay.dateStr &&
+                        (d.shortageRemaining || 0) > 0
+                    )
+                    .map((d) => (
+                      <option key={d.dateStr} value={d.dateStr}>
+                        {d.shortDate} — saat ini {formatDurationIndo(d.liveDuration, true)} (butuh {formatDurationIndo(d.shortageRemaining, true)})
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 mb-1.5">
+                  Jumlah Jam yang Dipindahkan
+                </label>
+                <input
+                  type="text"
+                  value={allocModalState.hoursInput}
+                  onChange={(e) =>
+                    setAllocModalState((prev) => ({ ...prev, hoursInput: e.target.value }))
+                  }
+                  placeholder='Contoh: "1 Jam 30 Menit", "30 Menit", atau "1.5"'
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-amber-400"
+                />
+                <p className="text-[10px] text-slate-500 mt-1">
+                  Bisa ketik format jam &amp; menit (misal: <span className="text-slate-300">1 jam 30 menit</span> atau <span className="text-slate-300">30 menit</span>) atau angka desimal (<span className="text-slate-300">1.5</span>).
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-300 mb-1.5">
+                  Catatan (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={allocModalState.notes}
+                  onChange={(e) =>
+                    setAllocModalState((prev) => ({ ...prev, notes: e.target.value }))
+                  }
+                  placeholder="Misal: Ganti jam berhalangan hadir"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setAllocModalState(null)}
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={allocSaving}
+                  className="px-4 py-2 rounded-xl text-xs font-extrabold text-black bg-tactile-yellow hover:bg-amber-400 border border-black disabled:opacity-50"
+                >
+                  {allocSaving ? 'Menyimpan...' : 'Simpan Alokasi'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

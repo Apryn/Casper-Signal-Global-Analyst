@@ -19,6 +19,8 @@ const Streamers = () => {
   const [streamers, setStreamers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('active'); // 'active' | 'inactive' | 'all'
+  const [actionNotice, setActionNotice] = useState('');
   
   // Modal states
   const [modalOpen, setModalOpen] = useState(false);
@@ -117,7 +119,7 @@ const Streamers = () => {
   const fetchStreamers = async () => {
     setLoading(true);
     try {
-      const res = await api.get('/streamers');
+      const res = await api.get('/streamers?all=true');
       setStreamers(res.data);
     } catch (error) {
       console.error('Error fetching streamers:', error);
@@ -217,7 +219,15 @@ const Streamers = () => {
     }
   };
 
+  const isStreamerActive = (s) => (s.status === 'active' || !s.status) && s.is_active !== false;
+
+  const activeCount = streamers.filter(isStreamerActive).length;
+  const inactiveCount = streamers.filter(s => !isStreamerActive(s)).length;
+
   const filteredStreamers = streamers.filter(s => {
+    const active = isStreamerActive(s);
+    if (statusFilter === 'active' && !active) return false;
+    if (statusFilter === 'inactive' && active) return false;
     return (
       s.nama.toLowerCase().includes(search.toLowerCase()) ||
       s.platform.toLowerCase().includes(search.toLowerCase())
@@ -234,9 +244,43 @@ const Streamers = () => {
           <p className="text-sm text-gray-400">Kelola data talent streamer, akun platform, dan rekap jam live historis.</p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 flex-wrap">
+          {/* Status Filter Tabs */}
+          <div className="flex items-center bg-slate-900/80 border border-dark-border rounded-xl p-1 text-xs">
+            <button
+              onClick={() => setStatusFilter('active')}
+              className={`px-3 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer ${
+                statusFilter === 'active'
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              Aktif ({activeCount})
+            </button>
+            <button
+              onClick={() => setStatusFilter('inactive')}
+              className={`px-3 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer ${
+                statusFilter === 'inactive'
+                  ? 'bg-amber-600 text-white'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              Non-Aktif / Resign ({inactiveCount})
+            </button>
+            <button
+              onClick={() => setStatusFilter('all')}
+              className={`px-3 py-1.5 rounded-lg font-semibold transition-colors cursor-pointer ${
+                statusFilter === 'all'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              Semua ({streamers.length})
+            </button>
+          </div>
+
           {/* Search Input Filter */}
-          <div className="relative w-full sm:w-64">
+          <div className="relative w-full sm:w-56">
             <Search className="absolute inset-y-0 left-0 pl-3.5 h-full w-4.5 text-gray-500 flex items-center pointer-events-none" />
             <input
               type="text"
@@ -257,6 +301,13 @@ const Streamers = () => {
         </div>
       </div>
 
+      {actionNotice && (
+        <div className="flex items-center gap-2 px-4 py-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-semibold">
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
+          <span>{actionNotice}</span>
+        </div>
+      )}
+
       {/* Grid List */}
       {loading ? (
         <div className="flex h-64 items-center justify-center text-indigo-400">
@@ -270,10 +321,16 @@ const Streamers = () => {
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
           {filteredStreamers.map((streamer) => {
+            const active = isStreamerActive(streamer);
+            const isResigned = streamer.status === 'resigned';
             return (
               <div
                 key={streamer.id}
-                className="glass-panel p-6 rounded-2xl border border-slate-800 bg-slate-950/20 flex flex-col justify-between hover:border-indigo-500/30 hover:-translate-y-0.5 transition-all duration-300"
+                className={`glass-panel p-6 rounded-2xl border flex flex-col justify-between hover:-translate-y-0.5 transition-all duration-300 ${
+                  active
+                    ? 'border-slate-800 bg-slate-950/20 hover:border-indigo-500/30'
+                    : 'border-amber-500/20 bg-slate-950/50 opacity-85 hover:opacity-100 hover:border-emerald-500/40'
+                }`}
               >
                 <div>
                   {/* Header */}
@@ -287,8 +344,16 @@ const Streamers = () => {
                       </span>
                     </div>
                     
-                    <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full border bg-emerald-500/10 text-emerald-400 border-emerald-500/30">
-                      Aktif
+                    <span
+                      className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${
+                        active
+                          ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                          : isResigned
+                          ? 'bg-rose-500/10 text-rose-400 border-rose-500/30'
+                          : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                      }`}
+                    >
+                      {active ? 'Aktif' : isResigned ? 'Resign' : 'Non-Aktif'}
                     </span>
                   </div>
 
@@ -330,15 +395,25 @@ const Streamers = () => {
                     </button>
                   </div>
 
-                  {/* Delete Button */}
-                  <button
-                    onClick={() => handleDelete(streamer.id, streamer.nama)}
-                    className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-dark-border hover:border-rose-500/40 hover:bg-rose-500/10 text-gray-400 hover:text-rose-400 transition-colors cursor-pointer"
-                    title="Hapus Streamer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Hapus
-                  </button>
+                  {active ? (
+                    <button
+                      onClick={() => handleDelete(streamer.id, streamer.nama)}
+                      className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-dark-border hover:border-rose-500/40 hover:bg-rose-500/10 text-gray-400 hover:text-rose-400 transition-colors cursor-pointer"
+                      title="Nonaktifkan / Resign Streamer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Hapus
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => handleToggleStatus(streamer)}
+                      className="flex items-center gap-1 px-3 py-1.5 text-xs font-bold rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-black transition-colors cursor-pointer"
+                      title="Aktifkan Kembali Streamer"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Aktifkan
+                    </button>
+                  )}
                 </div>
 
               </div>
