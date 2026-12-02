@@ -922,6 +922,36 @@ export const syncAuditToPeriod = async (req, res) => {
 
     await client.query('BEGIN');
 
+    // 3b. If syncing into a Termin 2 ('1st') period, fetch matching Termin 1 ('15th') period
+    // for the same work month (startDate's YYYY-MM) so we subtract what was already paid on Tgl 15!
+    const workMonth = startDate.slice(0, 7);
+    const paidTgl15ByProfile = {};
+    const paidTgl15ByName = {};
+    let matchedTgl15Period = null;
+
+    if (period.period_type === '1st') {
+      const tgl15Res = await client.query(`
+        SELECT id, title FROM payroll_periods
+        WHERE period_type = '15th' AND TO_CHAR(period_date, 'YYYY-MM') = $1
+        ORDER BY id DESC LIMIT 1
+      `, [workMonth]);
+
+      if (tgl15Res.rows.length > 0) {
+        matchedTgl15Period = tgl15Res.rows[0];
+        const tgl15ItemsRes = await client.query(`
+          SELECT profile_id, recipient_name, final_amount, base_amount
+          FROM payroll_items
+          WHERE period_id = $1
+        `, [matchedTgl15Period.id]);
+
+        for (const it15 of tgl15ItemsRes.rows) {
+          const amt15 = parseFloat(it15.final_amount || 0);
+          if (it15.profile_id) paidTgl15ByProfile[it15.profile_id] = amt15;
+          if (it15.recipient_name) paidTgl15ByName[it15.recipient_name.trim().toLowerCase()] = amt15;
+        }
+      }
+    }
+
     // Update payroll_items for period
     const itemsRes = await client.query('SELECT * FROM payroll_items WHERE period_id = $1', [id]);
     let updatedCount = 0;
@@ -933,23 +963,48 @@ export const syncAuditToPeriod = async (req, res) => {
       }
 
       if (audit) {
-        const base = parseFloat(item.base_amount) || audit.baseSalary;
+        // Protect already-Paid items: do not overwrite their transferred amounts
+        if (item.status === 'Paid') {
+          continue;
+        }
+
         const bonus = audit.customBonus > 0 ? audit.customBonus : (parseFloat(item.bonus_amount) || 0);
         const deduction = audit.totalPenalties;
         const mess = parseFloat(item.mess_deduction || 0);
+
+        let base = parseFloat(item.base_amount) || audit.baseSalary;
+        let notes = audit.notes || item.notes || '';
+
+        if (period.period_type === '1st') {
+          const nameKey = item.recipient_name.trim().toLowerCase();
+          const alreadyPaid15 =
+            (item.profile_id && paidTgl15ByProfile[item.profile_id] !== undefined
+              ? paidTgl15ByProfile[item.profile_id]
+              : paidTgl15ByName[nameKey] !== undefined
+              ? paidTgl15ByName[nameKey]
+              : 0);
+
+          // Sisa hak gaji Tgl 1 = Total hak live 1 bulan - yang sudah dibayar di Tgl 15
+          base = Math.max(0, audit.baseSalary - alreadyPaid15);
+
+          if (alreadyPaid15 > 0) {
+            notes = `${notes} • Sudah Tgl 15: -Rp ${alreadyPaid15.toLocaleString('id-ID')} • Sisa Hak Tgl 1: Rp ${base.toLocaleString('id-ID')}`;
+          }
+        }
+
         const finalAmt = Math.max(0, base + bonus - deduction - mess);
-        const notes = audit.notes || item.notes || '';
         const under4h = audit.under4hNotes !== undefined ? audit.under4hNotes : (item.under4h_notes || null);
 
         await client.query(`
           UPDATE payroll_items
-          SET bonus_amount = $1,
-              deduction_amount = $2,
-              final_amount = $3,
-              notes = $4,
-              under4h_notes = $5
-          WHERE id = $6
-        `, [bonus, deduction, finalAmt, notes, under4h, item.id]);
+          SET base_amount = $1,
+              bonus_amount = $2,
+              deduction_amount = $3,
+              final_amount = $4,
+              notes = $5,
+              under4h_notes = $6
+          WHERE id = $7
+        `, [base, bonus, deduction, finalAmt, notes, under4h, item.id]);
         updatedCount++;
       }
     }

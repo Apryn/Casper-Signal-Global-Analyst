@@ -2522,7 +2522,7 @@ const Finance = () => {
     const period = periods.find((p) => p.id === periodId);
     const periodTitle = period?.title || 'Periode Ini';
 
-    if (!window.confirm(`Tarik dan sinkronkan otomatis seluruh potongan denda streamer dari hasil Audit ke "${periodTitle}"?\n\nNominal denda, kekurangan jam, dan rincian denda akan otomatis masuk ke tabel penggajian.`)) {
+    if (!window.confirm(`Tarik dan hitung otomatis gaji bersih streamer dari hasil Audit ke "${periodTitle}"?\n\nUntuk periode Tgl 1, Gaji Pokok & Total Transfer akan otomatis dihitung:\n(Hak Live 1 Bulan − Sudah Dibayar Tgl 15) + Bonus − Potongan − Akomodasi/Mess.\n\nItem yang statusnya sudah LUNAS tidak akan diubah.`)) {
       return;
     }
 
