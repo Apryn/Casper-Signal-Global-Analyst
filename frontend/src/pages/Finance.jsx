@@ -1544,8 +1544,8 @@ const Finance = () => {
       const statusTag = (d) => {
         if (!d) return '';
         return d.status === 'Paid'
-          ? '<span style="font-size:7px;color:#15803d;font-weight:700;"> (Lunas)</span>'
-          : '<span style="font-size:7px;color:#b45309;font-weight:700;"> (Belum)</span>';
+          ? '<span style="font-size:9px;color:#15803d;font-weight:700;"> (Lunas)</span>'
+          : '<span style="font-size:9px;color:#b45309;font-weight:700;"> (Belum)</span>';
       };
 
       return `
@@ -1722,19 +1722,19 @@ const Finance = () => {
               justify-content: space-between;
               align-items: center;
               border-bottom: 2px solid #0f172a;
-              padding-bottom: 5px;
-              margin-bottom: 6px;
+              padding-bottom: 6px;
+              margin-bottom: 8px;
             }
             .brand-wrap {
               display: flex;
               align-items: center;
-              gap: 8px;
+              gap: 10px;
             }
             .pt-logo-wrap {
-              width: 44px;
-              height: 44px;
+              width: 52px;
+              height: 52px;
               overflow: hidden;
-              border-radius: 4px;
+              border-radius: 5px;
               display: flex;
               align-items: center;
               justify-content: center;
@@ -1747,81 +1747,81 @@ const Finance = () => {
               transform: scale(1.55);
             }
             .company-name {
-              font-size: 11.5px;
+              font-size: 15px;
               font-weight: 900;
               letter-spacing: 0.4px;
               color: #0f172a;
             }
             .slip-title {
-              font-size: 8.5px;
+              font-size: 11px;
               font-weight: 700;
               color: #4338ca;
-              margin-top: 1px;
+              margin-top: 2px;
             }
             .pay-badge {
               display: inline-block;
-              padding: 2px 6px;
-              border-radius: 3px;
-              font-size: 7.5px;
+              padding: 3px 9px;
+              border-radius: 4px;
+              font-size: 10px;
               font-weight: 800;
               letter-spacing: 0.3px;
             }
             .pay-cash {
               background: #fef3c7;
               color: #92400e;
-              border: 1px solid #f59e0b;
+              border: 1.2px solid #f59e0b;
             }
             .pay-tf {
               background: #e0e7ff;
               color: #3730a3;
-              border: 1px solid #818cf8;
+              border: 1.2px solid #818cf8;
             }
             .slip-date {
-              font-size: 7px;
-              color: #64748b;
-              margin-top: 2px;
+              font-size: 9px;
+              color: #475569;
+              margin-top: 3px;
             }
             .info-grid {
               display: grid;
-              grid-template-columns: 1fr 1.25fr;
-              gap: 4px 10px;
-              font-size: 8.5px;
+              grid-template-columns: 1fr 1.2fr;
+              gap: 5px 12px;
+              font-size: 11px;
               background: #f8fafc;
-              border: 1px solid #e2e8f0;
-              border-radius: 4px;
-              padding: 4px 7px;
-              margin-bottom: 5px;
+              border: 1px solid #cbd5e1;
+              border-radius: 5px;
+              padding: 6px 10px;
+              margin-bottom: 8px;
             }
-            .info-grid .lbl { color: #64748b; font-size: 7.5px; font-weight: 600; display: inline-block; min-width: 68px; }
+            .info-grid .lbl { color: #64748b; font-size: 10px; font-weight: 600; display: inline-block; min-width: 82px; }
             .info-grid .val { color: #0f172a; }
             .role-tag {
               display: inline-block;
-              padding: 0.5px 4px;
-              border-radius: 2px;
-              font-size: 7px;
+              padding: 1px 6px;
+              border-radius: 3px;
+              font-size: 9px;
               font-weight: 700;
               background: #e2e8f0;
               color: #334155;
               text-transform: uppercase;
-              margin-left: 3px;
+              margin-left: 4px;
             }
             .slip-table {
               width: 100%;
               border-collapse: collapse;
-              font-size: 8.2px;
-              margin-bottom: 5px;
+              font-size: 11px;
+              margin-bottom: 8px;
             }
             .slip-table th {
               background: #f1f5f9;
-              padding: 3.5px 5px;
-              font-size: 7.3px;
+              padding: 6px 8px;
+              font-size: 9.5px;
               text-transform: uppercase;
               color: #334155;
               border: 1px solid #cbd5e1;
               text-align: left;
             }
             .slip-table td {
-              padding: 3.5px 5px;
+              padding: 6px 8px;
               border: 1px solid #e2e8f0;
             }
             .slip-table td.num { text-align: right; font-family: monospace; white-space: nowrap; }
@@ -1834,22 +1834,22 @@ const Finance = () => {
               font-weight: 800;
               border-top: 1.5px solid #0f172a;
               border-bottom: 1.5px solid #0f172a;
-              font-size: 8.5px;
+              font-size: 11.5px;
             }
             .slip-table tr.total-row td.grand {
               background: #e0e7ff;
               color: #1e1b4b;
-              font-size: 9.5px;
+              font-size: 13px;
             }
             .work-notes {
-              font-size: 7.5px;
+              font-size: 10px;
               color: #334155;
               background: #f8fafc;
-              border-left: 3px solid #4338ca;
-              padding: 4px 7px;
-              border-radius: 0 3px 3px 0;
-              line-height: 1.35;
-              margin-bottom: 5px;
+              border-left: 3.5px solid #4338ca;
+              padding: 6px 10px;
+              border-radius: 0 4px 4px 0;
+              line-height: 1.45;
+              margin-bottom: 6px;
             }
             .stamp-footer {
               display: flex;
@@ -1866,21 +1866,21 @@ const Finance = () => {
               gap: 3px;
             }
             .stamp-circle {
-              width: 24mm;
-              height: 24mm;
+              width: 26mm;
+              height: 26mm;
               border: 1px dashed #cbd5e1;
               border-radius: 50%;
               display: flex;
               align-items: center;
               justify-content: center;
               text-align: center;
-              font-size: 6.5px;
+              font-size: 8px;
               font-weight: 700;
               color: #cbd5e1;
               letter-spacing: 0.5px;
             }
             .stamp-pt-name {
-              font-size: 7.5px;
+              font-size: 9.5px;
               font-weight: 800;
               color: #334155;
               letter-spacing: 0.3px;
