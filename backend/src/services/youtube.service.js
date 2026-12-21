@@ -1147,25 +1147,44 @@ export const checkTikTokUserLive = async (username) => {
 
     const html = await res.text();
     const sigiMatch = html.match(/<script id="SIGI_STATE" type="application\/json">([\s\S]+?)<\/script>/);
-    if (!sigiMatch) return { isLive: false, roomId: null, title: null, viewerCount: 0 };
+    if (sigiMatch) {
+      const sigi = JSON.parse(sigiMatch[1]);
+      const liveRoomStatus = sigi.LiveRoom?.liveRoomStatus;
+      const roomStatus = sigi.LiveRoom?.liveRoomUserInfo?.liveRoom?.status;
 
-    const sigi = JSON.parse(sigiMatch[1]);
-    const liveRoomStatus = sigi.LiveRoom?.liveRoomStatus;
-    const roomStatus = sigi.LiveRoom?.liveRoomUserInfo?.liveRoom?.status;
+      // liveRoomStatus === 2 menandakan streamer sedang aktif Live di TikTok saat ini
+      const isLive = liveRoomStatus === 2 || (liveRoomStatus === 1 && roomStatus === 2);
+      const roomId = sigi.LiveRoom?.liveRoomUserInfo?.user?.roomId || null;
+      const title = sigi.LiveRoom?.liveRoomUserInfo?.liveRoom?.title || null;
+      const viewerCount = sigi.LiveRoom?.liveRoomUserInfo?.liveRoom?.liveRoomStats?.userCount || 0;
 
-    // liveRoomStatus === 2 menandakan streamer sedang aktif Live di TikTok saat ini
-    const isLive = liveRoomStatus === 2 || (liveRoomStatus === 1 && roomStatus === 2);
-    const roomId = sigi.LiveRoom?.liveRoomUserInfo?.user?.roomId || null;
-    const title = sigi.LiveRoom?.liveRoomUserInfo?.liveRoom?.title || null;
-    const viewerCount = sigi.LiveRoom?.liveRoomUserInfo?.liveRoom?.liveRoomStats?.userCount || 0;
+      return {
+        isLive,
+        roomId,
+        title,
+        viewerCount,
+        liveLink: `https://www.tiktok.com/@${cleanUser}/live`
+      };
+    }
 
-    return {
-      isLive,
-      roomId,
-      title,
-      viewerCount,
-      liveLink: `https://www.tiktok.com/@${cleanUser}/live`
-    };
+    // Fallback: __UNIVERSAL_DATA_FOR_REHYDRATION__ jika SIGI_STATE tidak tersedia
+    const univMatch = html.match(/<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application\/json">([\s\S]+?)<\/script>/);
+    if (univMatch) {
+      const univ = JSON.parse(univMatch[1]);
+      const liveDetail = univ?.__DEFAULT_SCOPE__?.['webapp.live-detail'] || {};
+      const liveRoom = liveDetail?.liveRoom || {};
+      const status = liveRoom?.status;
+      const isLive = status === 2;
+      return {
+        isLive,
+        roomId: liveRoom?.roomId || null,
+        title: liveRoom?.title || null,
+        viewerCount: liveRoom?.liveRoomStats?.userCount || 0,
+        liveLink: `https://www.tiktok.com/@${cleanUser}/live`
+      };
+    }
+
+    return { isLive: false, roomId: null, title: null, viewerCount: 0 };
   } catch (err) {
     console.warn(`[TikTok Live Check Error] @${cleanUser}: ${err.message}`);
     return { isLive: false, roomId: null, title: null, viewerCount: 0 };
@@ -1182,6 +1201,7 @@ export const checkTikTokLiveStatus = async (sendNotification = async () => {}) =
       FROM streamer_accounts sa
       JOIN streamers s ON sa.streamer_id = s.id
       WHERE sa.platform = 'TikTok'
+        AND COALESCE(s.status, 'active') = 'active'
       ORDER BY s.nama ASC
     `);
 

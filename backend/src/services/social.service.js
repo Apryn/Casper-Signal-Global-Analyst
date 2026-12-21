@@ -271,40 +271,44 @@ const fetchTikTokVideoMetricsFromTikWM = async (videoUrl) => {
   return null;
 };
 
+const secUidCache = new Map();
+
 /**
  * Fetches latest video uploads for a TikTok user profile.
  * Strategy:
- *   1. Extract secUid from account link (if available).
- *   2. Resolve secUid via Lundehund RapidAPI /api/user/info.
- *   3. Fallback: resolve secUid via TikWM /api/user/info (free, no key needed).
- *   4. Fetch posts via Lundehund RapidAPI /api/user/posts.
- *   5. Fallback: fetch posts via TikWM /api/user/posts if Lundehund returns empty.
+ *   1. Check in-memory secUid cache or extract secUid from account link.
+ *   2. Resolve secUid via RapidAPI tiktok-api23 /api/user/info (handles 10221 not-found cleanly).
+ *   3. Fallback: resolve secUid via mobile profile scrape if RapidAPI fails.
+ *   4. Fetch posts via RapidAPI tiktok-api23 /api/user/posts (count=30).
+ *   5. Fallback: fetch posts via yt-dlp crawler only if RapidAPI fails or key is missing.
  */
-const fetchTikTokRssVideos = async (username, accountLink) => {
+export const fetchTikTokRssVideos = async (username, accountLink, count = 30) => {
   const apiKey = process.env.RAPIDAPI_KEY;
-  const cleanUsername = username.replace(/^@/, '');
+  const cleanUsername = (username || '').replace(/^@+/, '').trim();
+  if (!cleanUsername) return [];
 
   try {
-    let secUid = null;
+    let secUid = secUidCache.get(cleanUsername.toLowerCase()) || null;
 
     // Step 1: Extract secUid from account link query param
-    if (accountLink && accountLink.includes('secUid=')) {
+    if (!secUid && accountLink && accountLink.includes('secUid=')) {
       try {
         const urlObj = new URL(accountLink);
         secUid = urlObj.searchParams.get('secUid');
         if (secUid) {
-          console.log(`[Social Service]: Extracted secUid from account link for ${cleanUsername}: ${secUid}`);
+          secUidCache.set(cleanUsername.toLowerCase(), secUid);
+          console.log(`[Social Service]: Extracted secUid from account link for @${cleanUsername}`);
         }
       } catch (e) {
         console.warn(`[Social Service]: Failed to parse account link URL: ${e.message}`);
       }
     }
 
-    // Step 2: Resolve via Lundehund RapidAPI if no secUid
+    // Step 2: Resolve via RapidAPI tiktok-api23 if no secUid
+    let accountNotFound = false;
     if (!secUid && apiKey && apiKey !== 'YOUR_RAPIDAPI_KEY') {
-      console.log(`[Social Service]: Resolving secUid via Lundehund API for ${cleanUsername}...`);
       try {
-        const infoUrl = `https://tiktok-api23.p.rapidapi.com/api/user/info?uniqueId=${cleanUsername}`;
+        const infoUrl = `https://tiktok-api23.p.rapidapi.com/api/user/info?uniqueId=${encodeURIComponent(cleanUsername)}`;
         const infoRes = await fetch(infoUrl, {
           headers: {
             'x-rapidapi-key': apiKey,
@@ -316,39 +320,40 @@ const fetchTikTokRssVideos = async (username, accountLink) => {
           const text = await infoRes.text();
           if (text) {
             const infoResult = JSON.parse(text);
-            secUid = infoResult?.userInfo?.user?.secUid
-              || infoResult?.data?.secUid
-              || infoResult?.data?.user?.secUid;
-            if (secUid) {
-              console.log(`[Social Service]: Resolved secUid via Lundehund for ${cleanUsername}: ${secUid}`);
+            if (infoResult?.statusCode === 10221 || infoResult?.statusCode === 10202) {
+              accountNotFound = true;
+              console.warn(`[Social Service]: TikTok account @${cleanUsername} tidak ditemukan/banned (statusCode ${infoResult.statusCode}).`);
+            } else {
+              secUid = infoResult?.userInfo?.user?.secUid
+                || infoResult?.data?.secUid
+                || infoResult?.data?.user?.secUid;
+              if (secUid) {
+                secUidCache.set(cleanUsername.toLowerCase(), secUid);
+                console.log(`[Social Service]: Resolved secUid via RapidAPI for @${cleanUsername}`);
+              }
             }
           }
         } else {
-          console.warn(`[Social Service]: Lundehund /api/user/info returned ${infoRes.status} for ${cleanUsername}. Trying fallback...`);
+          console.warn(`[Social Service]: RapidAPI /api/user/info returned ${infoRes.status} for @${cleanUsername}.`);
         }
       } catch (e) {
-        console.warn(`[Social Service]: Lundehund secUid resolve error for ${cleanUsername}: ${e.message}`);
+        console.warn(`[Social Service]: RapidAPI secUid resolve error for @${cleanUsername}: ${e.message}`);
       }
     }
 
-    // Step 3: Fallback — resolve via TikWM (no API key required)
+    if (accountNotFound) return [];
+
+    // Step 3: Fallback — resolve secUid via mobile profile scrape (skip dead Cloudflare-blocked TikWM)
     if (!secUid) {
-      console.log(`[Social Service]: Falling back to TikWM to resolve secUid for ${cleanUsername}...`);
-      secUid = await resolveSecUidFromTikWM(cleanUsername);
+      secUid = await resolveSecUidFromProfileScrape(cleanUsername);
+      if (secUid) secUidCache.set(cleanUsername.toLowerCase(), secUid);
     }
 
-    // If still no secUid, try fetching posts directly via TikWM using username
-    if (!secUid) {
-      console.log(`[Social Service]: No secUid found for ${cleanUsername}. Attempting TikWM posts fetch directly by username...`);
-      return await fetchTikTokVideosFromTikWM(cleanUsername);
-    }
-
-    // Step 4: Fetch posts via Lundehund RapidAPI
+    // Step 4: Fetch posts via RapidAPI tiktok-api23
     let videosArray = [];
-    if (apiKey && apiKey !== 'YOUR_RAPIDAPI_KEY') {
-      console.log(`[Social Service]: Fetching posts via Lundehund for ${cleanUsername} (secUid: ${secUid})...`);
+    if (secUid && apiKey && apiKey !== 'YOUR_RAPIDAPI_KEY') {
       try {
-        const postsUrl = `https://tiktok-api23.p.rapidapi.com/api/user/posts?secUid=${secUid}&count=20&cursor=0`;
+        const postsUrl = `https://tiktok-api23.p.rapidapi.com/api/user/posts?secUid=${encodeURIComponent(secUid)}&count=${count}&cursor=0`;
         const postsRes = await fetch(postsUrl, {
           headers: {
             'x-rapidapi-key': apiKey,
@@ -359,26 +364,26 @@ const fetchTikTokRssVideos = async (username, accountLink) => {
 
         if (postsRes.ok) {
           const postsResult = await postsRes.json();
-          videosArray = postsResult?.itemList
+          videosArray = postsResult?.data?.itemList
+            || postsResult?.itemList
             || postsResult?.data?.videos
-            || postsResult?.data?.itemList
             || [];
-          console.log(`[Social Service]: Lundehund returned ${videosArray.length} posts for ${cleanUsername}.`);
+          console.log(`[Social Service]: RapidAPI returned ${videosArray.length} posts for @${cleanUsername}.`);
         } else {
-          console.warn(`[Social Service]: Lundehund posts request failed for ${cleanUsername}. Status: ${postsRes.status}`);
+          console.warn(`[Social Service]: RapidAPI posts request failed for @${cleanUsername}. Status: ${postsRes.status}`);
         }
       } catch (e) {
-        console.warn(`[Social Service]: Lundehund posts fetch error for ${cleanUsername}: ${e.message}`);
+        console.warn(`[Social Service]: RapidAPI posts fetch error for @${cleanUsername}: ${e.message}`);
       }
     }
 
-    // Step 5: Fallback — fetch posts via TikWM if Lundehund returned nothing
+    // Step 5: Fallback — try yt-dlp crawler only if RapidAPI returned 0 posts
     if (videosArray.length === 0) {
-      console.log(`[Social Service]: Lundehund returned 0 posts for ${cleanUsername}. Falling back to TikWM posts...`);
-      return await fetchTikTokVideosFromTikWM(cleanUsername);
+      console.log(`[Social Service]: RapidAPI returned 0 posts for @${cleanUsername}. Trying yt-dlp fallback...`);
+      return await fetchRealTikTokVideos(cleanUsername, count);
     }
 
-    // Build the video list from Lundehund response format
+    // Build the video list from RapidAPI response format
     const videos = [];
     for (const v of videosArray) {
       const vId = v.id || v.video_id;
@@ -400,6 +405,7 @@ const fetchTikTokRssVideos = async (username, accountLink) => {
       const shareCount = v.stats?.shareCount || v.share_count || 0;
 
       videos.push({
+        id: String(vId),
         title,
         link: `https://www.tiktok.com/@${cleanUsername}/video/${vId}`,
         uploadDate,
@@ -412,7 +418,7 @@ const fetchTikTokRssVideos = async (username, accountLink) => {
 
     return videos;
   } catch (error) {
-    console.warn(`[Social Service]: Failed to fetch TikTok videos for ${cleanUsername}: ${error.message}`);
+    console.warn(`[Social Service]: Failed to fetch TikTok videos for @${cleanUsername}: ${error.message}`);
   }
   return [];
 };
@@ -534,6 +540,7 @@ export const syncSocialMetrics = async () => {
     `);
     const contents = contentsRes.rows;
     let updatedCount = 0;
+    const tiktokAccountCache = new Map();
 
     for (const row of contents) {
       let metrics = null;
@@ -546,26 +553,36 @@ export const syncSocialMetrics = async () => {
           metrics = await scrapeYoutubeWatchPage(row.link);
         }
       } else if (row.platform === 'TikTok' && row.link) {
-        metrics = await fetchTikTokVideoMetrics(row.link);
-        if (!metrics && row.account_username) {
-          try {
-            const userVideos = await fetchRealTikTokVideos(row.account_username, 30);
-            const videoIdMatch = row.link.match(/video\/(\d+)/);
-            if (videoIdMatch) {
-              const targetId = videoIdMatch[1];
-              const matched = userVideos.find(v => v.id === targetId || (v.link && v.link.includes(targetId)));
-              if (matched) {
-                metrics = {
-                  views: matched.views,
-                  likes: matched.likes,
-                  comments: matched.comments,
-                  shares: matched.shares
-                };
-              }
-            }
-          } catch (e) {
-            console.warn(`[Social Service]: Failed to sync metrics via TikTok crawler for ${row.link}: ${e.message}`);
+        // Priority 1: Batch-cached RapidAPI user posts (far fewer API calls)
+        let targetUser = row.account_username;
+        if (!targetUser) {
+          const uMatch = row.link.match(/@([a-zA-Z0-9_.]+)/);
+          if (uMatch) targetUser = uMatch[1];
+        }
+        const videoIdMatch = row.link.match(/video\/(\d+)/);
+        const targetId = videoIdMatch ? videoIdMatch[1] : null;
+
+        if (targetUser && targetId) {
+          const cacheKey = targetUser.replace(/^@+/, '').toLowerCase();
+          if (!tiktokAccountCache.has(cacheKey)) {
+            const fetched = await fetchTikTokRssVideos(targetUser, null, 30);
+            tiktokAccountCache.set(cacheKey, fetched);
           }
+          const userVideos = tiktokAccountCache.get(cacheKey) || [];
+          const matched = userVideos.find(v => v.id === targetId || (v.link && v.link.includes(targetId)));
+          if (matched) {
+            metrics = {
+              views: matched.views,
+              likes: matched.likes,
+              comments: matched.comments,
+              shares: matched.shares
+            };
+          }
+        }
+
+        // Priority 2: Direct RapidAPI /api/post/detail for older videos not in latest 30
+        if (!metrics) {
+          metrics = await fetchTikTokVideoMetrics(row.link);
         }
       }
 
@@ -678,10 +695,12 @@ const resolveStreamerFromTitle = (title, defaultStreamerId, allStreamers) => {
   const titleLower = title.toLowerCase();
 
   for (const s of allStreamers) {
-    // Extract name parts of length >= 3 to avoid matching tiny words
+    // Extract name parts of length >= 3 and match whole words only (avoid "vidio" matching "Dio")
     const nameParts = s.nama.toLowerCase().split(/\s+/).filter(p => p.length >= 3);
     for (const part of nameParts) {
-      if (titleLower.includes(part)) {
+      const escaped = part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(`\\b${escaped}\\b`, 'i');
+      if (regex.test(titleLower)) {
         console.log(`[Social Service Smart Match]: Auto-attributed video "${title.slice(0, 40)}" -> Streamer "${s.nama}" (ID: ${s.id})`);
         return s.id;
       }
@@ -749,11 +768,12 @@ export const discoverNewContent = async () => {
     const streamersRes = await query('SELECT id, nama FROM streamers');
     const allStreamers = streamersRes.rows;
 
-    // 2. Get all accounts
+    // 2. Get all active streamer accounts (skip resigned streamers to save API quota)
     const accountsRes = await query(`
       SELECT sa.*, s.nama as streamer_name 
       FROM streamer_accounts sa
       JOIN streamers s ON sa.streamer_id = s.id
+      WHERE COALESCE(s.status, 'active') = 'active'
     `);
     const accounts = accountsRes.rows;
 
@@ -805,9 +825,10 @@ export const discoverNewContent = async () => {
           }
         }
       } else if (acc.platform === 'TikTok' && acc.username) {
-        console.log(`[Social Service]: Crawling real TikTok videos for streamer ${acc.streamer_name} (@${acc.username})...`);
-        const tiktokVideos = await fetchRealTikTokVideos(acc.username, 30);
+        console.log(`[Social Service]: Fetching TikTok videos via RapidAPI for streamer ${acc.streamer_name} (@${acc.username})...`);
+        const tiktokVideos = await fetchTikTokRssVideos(acc.username, acc.link, 30);
         console.log(`[Social Service]: Found ${tiktokVideos.length} real videos on TikTok for ${acc.streamer_name} (@${acc.username})`);
+        await new Promise(r => setTimeout(r, 250));
         
         for (const video of tiktokVideos) {
           if (!video.link) continue;
