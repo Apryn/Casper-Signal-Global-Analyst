@@ -1,6 +1,15 @@
 import pool from '../config/db.js';
 import bcrypt from 'bcryptjs';
 import { formatDurationIndo } from '../services/telegram.service.js';
+import { ensureRecurringExpensesSchema } from '../db/migrate_recurring_expenses.js';
+
+let recurringSchemaReady = false;
+const initRecurringSchema = async () => {
+  if (!recurringSchemaReady) {
+    await ensureRecurringExpensesSchema();
+    recurringSchemaReady = true;
+  }
+};
 
 // ============================================================
 // 1. PIN SECURITY CONTROLLERS
@@ -1261,6 +1270,196 @@ export const deleteTransaction = async (req, res) => {
   } catch (err) {
     console.error('[Finance deleteTransaction] Error:', err);
     res.status(500).json({ message: 'Gagal menghapus transaksi' });
+  }
+};
+
+// ==========================================
+// 4b. MONTHLY RECURRING MANDATORY EXPENSES
+// ==========================================
+
+export const getRecurringExpenses = async (req, res) => {
+  try {
+    await initRecurringSchema();
+    const rawMonth = req.query.month;
+    const now = new Date();
+    const defaultMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const targetMonth = (rawMonth && /^\d{4}-\d{2}$/.test(rawMonth)) ? rawMonth : defaultMonth;
+
+    const result = await pool.query(`
+      SELECT
+        t.id,
+        t.nama,
+        t.kategori,
+        t.default_nominal,
+        t.due_day,
+        t.sort_order,
+        tx.id AS transaction_id,
+        tx.nominal AS paid_nominal,
+        TO_CHAR(tx.tanggal, 'YYYY-MM-DD') AS paid_date,
+        tx.keterangan AS paid_notes
+      FROM recurring_expense_templates t
+      LEFT JOIN LATERAL (
+        SELECT id, nominal, tanggal, keterangan
+        FROM cash_transactions
+        WHERE recurring_template_id = t.id
+          AND TO_CHAR(tanggal, 'YYYY-MM') = $1
+        ORDER BY id DESC
+        LIMIT 1
+      ) tx ON true
+      WHERE t.is_active = true
+      ORDER BY t.sort_order ASC, t.id ASC
+    `, [targetMonth]);
+
+    const items = result.rows.map((r) => ({
+      id: r.id,
+      nama: r.nama,
+      kategori: r.kategori,
+      default_nominal: parseFloat(r.default_nominal) || 0,
+      due_day: r.due_day,
+      sort_order: r.sort_order,
+      is_paid: Boolean(r.transaction_id),
+      transaction_id: r.transaction_id || null,
+      paid_nominal: r.paid_nominal ? parseFloat(r.paid_nominal) : null,
+      paid_date: r.paid_date || null,
+      paid_notes: r.paid_notes || null
+    }));
+
+    const paidCount = items.filter((i) => i.is_paid).length;
+    const totalPaidAmount = items.reduce((sum, i) => sum + (i.paid_nominal || 0), 0);
+
+    res.json({
+      month: targetMonth,
+      totalCount: items.length,
+      paidCount,
+      unpaidCount: items.length - paidCount,
+      totalPaidAmount,
+      items
+    });
+  } catch (err) {
+    console.error('[Finance getRecurringExpenses] Error:', err);
+    res.status(500).json({ message: 'Gagal memuat daftar pengeluaran wajib bulanan' });
+  }
+};
+
+export const createRecurringExpense = async (req, res) => {
+  try {
+    await initRecurringSchema();
+    const { nama, kategori, default_nominal, due_day } = req.body;
+    if (!nama || !nama.trim()) {
+      return res.status(400).json({ message: 'Nama pengeluaran wajib diisi' });
+    }
+
+    const cleanNominal = default_nominal ? parseFloat(String(default_nominal).replace(/[^0-9]/g, '')) || 0 : 0;
+    const cleanDueDay = due_day && Number(due_day) >= 1 && Number(due_day) <= 31 ? Number(due_day) : null;
+
+    const maxOrderRes = await pool.query(`SELECT COALESCE(MAX(sort_order), 0) + 1 AS next_order FROM recurring_expense_templates`);
+    const nextOrder = maxOrderRes.rows[0].next_order;
+
+    const result = await pool.query(`
+      INSERT INTO recurring_expense_templates (nama, kategori, default_nominal, due_day, sort_order)
+      VALUES ($1, $2, $3, $4, $5)
+      RETURNING *
+    `, [nama.trim(), (kategori || 'Operasional').trim(), cleanNominal, cleanDueDay, nextOrder]);
+
+    res.status(201).json(result.rows[0]);
+  } catch (err) {
+    console.error('[Finance createRecurringExpense] Error:', err);
+    res.status(500).json({ message: 'Gagal menambahkan pengeluaran wajib bulanan' });
+  }
+};
+
+export const updateRecurringExpense = async (req, res) => {
+  try {
+    await initRecurringSchema();
+    const { id } = req.params;
+    const { nama, kategori, default_nominal, due_day } = req.body;
+    if (!nama || !nama.trim()) {
+      return res.status(400).json({ message: 'Nama pengeluaran wajib diisi' });
+    }
+
+    const cleanNominal = default_nominal !== undefined && default_nominal !== ''
+      ? parseFloat(String(default_nominal).replace(/[^0-9]/g, '')) || 0
+      : 0;
+    const cleanDueDay = due_day && Number(due_day) >= 1 && Number(due_day) <= 31 ? Number(due_day) : null;
+
+    const result = await pool.query(`
+      UPDATE recurring_expense_templates
+      SET nama = $1, kategori = $2, default_nominal = $3, due_day = $4
+      WHERE id = $5
+      RETURNING *
+    `, [nama.trim(), (kategori || 'Operasional').trim(), cleanNominal, cleanDueDay, id]);
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ message: 'Template pengeluaran wajib tidak ditemukan' });
+    }
+    res.json(result.rows[0]);
+  } catch (err) {
+    console.error('[Finance updateRecurringExpense] Error:', err);
+    res.status(500).json({ message: 'Gagal memperbarui pengeluaran wajib bulanan' });
+  }
+};
+
+export const deleteRecurringExpense = async (req, res) => {
+  try {
+    await initRecurringSchema();
+    const { id } = req.params;
+    // Soft-deactivate so historical cash_transactions links remain intact
+    await pool.query(`UPDATE recurring_expense_templates SET is_active = false WHERE id = $1`, [id]);
+    res.json({ success: true, message: 'Pengeluaran wajib dihapus dari daftar bulanan' });
+  } catch (err) {
+    console.error('[Finance deleteRecurringExpense] Error:', err);
+    res.status(500).json({ message: 'Gagal menghapus pengeluaran wajib bulanan' });
+  }
+};
+
+export const payRecurringExpense = async (req, res) => {
+  try {
+    await initRecurringSchema();
+    const { id } = req.params;
+    const { month, tanggal, nominal, keterangan } = req.body;
+    const userName = req.user?.nama || 'Admin';
+
+    const tmplRes = await pool.query(`SELECT * FROM recurring_expense_templates WHERE id = $1`, [id]);
+    if (tmplRes.rows.length === 0) {
+      return res.status(404).json({ message: 'Template pengeluaran wajib tidak ditemukan' });
+    }
+    const tmpl = tmplRes.rows[0];
+
+    const cleanNominal = String(nominal || '').replace(/[^0-9]/g, '');
+    const numNominal = parseFloat(cleanNominal);
+    if (isNaN(numNominal) || numNominal <= 0) {
+      return res.status(400).json({ message: 'Nominal harus angka positif' });
+    }
+
+    // Determine transaction date: use provided tanggal, or today if inside target month, else 1st of target month
+    const now = new Date();
+    const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const todayStr = `${currentMonth}-${String(now.getDate()).padStart(2, '0')}`;
+    const targetMonth = (month && /^\d{4}-\d{2}$/.test(month)) ? month : currentMonth;
+    const txDate = tanggal || (targetMonth === currentMonth ? todayStr : `${targetMonth}-01`);
+    const txNotes = (keterangan && keterangan.trim()) ? keterangan.trim() : `${tmpl.nama} (${targetMonth})`;
+
+    // Prevent double-paying the same template in the same month
+    const existingRes = await pool.query(`
+      SELECT id FROM cash_transactions
+      WHERE recurring_template_id = $1 AND TO_CHAR(tanggal, 'YYYY-MM') = $2
+      LIMIT 1
+    `, [tmpl.id, txDate.slice(0, 7)]);
+
+    if (existingRes.rows.length > 0) {
+      return res.status(409).json({ message: `${tmpl.nama} untuk bulan ini sudah dicatat` });
+    }
+
+    const insertRes = await pool.query(`
+      INSERT INTO cash_transactions (tanggal, tipe, kategori, nominal, keterangan, created_by, recurring_template_id)
+      VALUES ($1, 'Keluar', $2, $3, $4, $5, $6)
+      RETURNING *
+    `, [txDate, tmpl.kategori || 'Operasional', numNominal, txNotes, userName, tmpl.id]);
+
+    res.status(201).json(insertRes.rows[0]);
+  } catch (err) {
+    console.error('[Finance payRecurringExpense] Error:', err);
+    res.status(500).json({ message: 'Gagal mencatat pembayaran pengeluaran wajib' });
   }
 };
 

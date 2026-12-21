@@ -19,6 +19,11 @@ import {
   createTransaction,
   updateTransaction,
   deleteTransaction,
+  getRecurringExpenses,
+  createRecurringExpense,
+  updateRecurringExpense,
+  deleteRecurringExpense,
+  payRecurringExpense,
   getPenaltyAudit,
   saveSalaryAdjustment,
   toggleDailyExcusedStatus,
@@ -77,5 +82,12 @@ router.get('/cash/transactions', getTransactions);
 router.post('/cash/transactions', createTransaction);
 router.put('/cash/transactions/:id', updateTransaction);
 router.delete('/cash/transactions/:id', deleteTransaction);
+
+// 5b. Monthly Recurring Mandatory Expenses
+router.get('/cash/recurring', getRecurringExpenses);
+router.post('/cash/recurring', createRecurringExpense);
+router.put('/cash/recurring/:id', updateRecurringExpense);
+router.delete('/cash/recurring/:id', deleteRecurringExpense);
+router.post('/cash/recurring/:id/pay', payRecurringExpense);
 
 export default router;

@@ -167,6 +167,26 @@ const Finance = () => {
   const [cashFilterType, setCashFilterType] = useState('All');
   const [cashSearch, setCashSearch] = useState('');
 
+  // Monthly Recurring Mandatory Expenses (auto-resets every month)
+  const [recurringData, setRecurringData] = useState({
+    month: getCurrentMonthStr(),
+    totalCount: 0,
+    paidCount: 0,
+    unpaidCount: 0,
+    totalPaidAmount: 0,
+    items: [],
+  });
+  const [recurringNominals, setRecurringNominals] = useState({});
+  const [payingRecurringId, setPayingRecurringId] = useState(null);
+  const [showRecurringModal, setShowRecurringModal] = useState(false);
+  const [recurringForm, setRecurringForm] = useState({
+    id: null,
+    nama: '',
+    kategori: 'Operasional',
+    default_nominal: '',
+    due_day: '',
+  });
+
   // Modal Cash Transaction
   const [showCashModal, setShowCashModal] = useState(false);
   const [cashModalType, setCashModalType] = useState('Masuk'); // 'Masuk' or 'Keluar'
@@ -2236,6 +2256,7 @@ const Finance = () => {
         fetchPenaltyAudit(),
         fetchCashSummary(cashMonth),
         fetchTransactions(cashMonth, cashFilterType, cashSearch),
+        fetchRecurringExpenses(cashMonth),
         fetchProfiles(),
         fetchPeriods(),
       ]);
@@ -2269,6 +2290,27 @@ const Finance = () => {
       setTransactions(res.data);
     } catch (err) {
       console.error('Error fetching transactions:', err);
+    }
+  };
+
+  const fetchRecurringExpenses = async (targetMonth = cashMonth) => {
+    try {
+      const effectiveMonth = (!targetMonth || targetMonth === 'All') ? getCurrentMonthStr() : targetMonth;
+      const res = await api.get('/finance/cash/recurring', {
+        params: { month: effectiveMonth },
+      });
+      setRecurringData(res.data);
+      setRecurringNominals((prev) => {
+        const next = { ...prev };
+        (res.data?.items || []).forEach((item) => {
+          if (next[item.id] === undefined && item.default_nominal > 0) {
+            next[item.id] = formatInputNominal(String(item.default_nominal));
+          }
+        });
+        return next;
+      });
+    } catch (err) {
+      console.error('Error fetching recurring expenses:', err);
     }
   };
 
@@ -2389,6 +2431,7 @@ const Finance = () => {
     if (isUnlocked) {
       fetchTransactions(cashMonth, cashFilterType, cashSearch);
       fetchCashSummary(cashMonth);
+      fetchRecurringExpenses(cashMonth);
     }
   }, [cashFilterType, cashSearch, cashMonth, isUnlocked]);
 
@@ -2466,8 +2509,95 @@ const Finance = () => {
       await api.delete(`/finance/cash/transactions/${id}`);
       fetchTransactions(cashMonth, cashFilterType, cashSearch);
       fetchCashSummary(cashMonth);
+      fetchRecurringExpenses(cashMonth);
     } catch (err) {
       alert(err.response?.data?.message || 'Gagal menghapus transaksi');
+    }
+  };
+
+  // ==========================================
+  // RECURRING MANDATORY EXPENSES HANDLERS
+  // ==========================================
+  const handleOpenRecurringModal = (item = null) => {
+    if (item) {
+      setRecurringForm({
+        id: item.id,
+        nama: item.nama || '',
+        kategori: item.kategori || 'Operasional',
+        default_nominal: item.default_nominal > 0 ? formatInputNominal(String(item.default_nominal)) : '',
+        due_day: item.due_day ? String(item.due_day) : '',
+      });
+    } else {
+      setRecurringForm({
+        id: null,
+        nama: '',
+        kategori: 'Operasional',
+        default_nominal: '',
+        due_day: '',
+      });
+    }
+    setShowRecurringModal(true);
+  };
+
+  const handleSaveRecurringTemplate = async (e) => {
+    e.preventDefault();
+    if (!recurringForm.nama.trim()) {
+      alert('Nama pengeluaran wajib diisi');
+      return;
+    }
+    try {
+      const payload = {
+        nama: recurringForm.nama.trim(),
+        kategori: recurringForm.kategori || 'Operasional',
+        default_nominal: recurringForm.default_nominal ? parseCleanNumber(recurringForm.default_nominal) : 0,
+        due_day: recurringForm.due_day ? parseInt(recurringForm.due_day, 10) : null,
+      };
+      if (recurringForm.id) {
+        await api.put(`/finance/cash/recurring/${recurringForm.id}`, payload);
+      } else {
+        await api.post('/finance/cash/recurring', payload);
+      }
+      setShowRecurringModal(false);
+      fetchRecurringExpenses(cashMonth);
+    } catch (err) {
+      alert(err.response?.data?.message || 'Gagal menyimpan item pengeluaran wajib');
+    }
+  };
+
+  const handleDeleteRecurringTemplate = async (item) => {
+    if (!window.confirm(`Hapus "${item.nama}" dari daftar pengeluaran wajib bulanan?\n(Riwayat transaksi yang sudah tercatat di Buku Kas tetap aman.)`)) return;
+    try {
+      await api.delete(`/finance/cash/recurring/${item.id}`);
+      fetchRecurringExpenses(cashMonth);
+    } catch (err) {
+      alert(err.response?.data?.message || 'Gagal menghapus item pengeluaran wajib');
+    }
+  };
+
+  const handlePayRecurringItem = async (item) => {
+    const rawInput = recurringNominals[item.id] ?? (item.default_nominal > 0 ? String(item.default_nominal) : '');
+    const cleanNominal = parseCleanNumber(rawInput);
+    if (!cleanNominal || cleanNominal <= 0) {
+      alert(`Masukkan nominal untuk "${item.nama}" terlebih dahulu.`);
+      return;
+    }
+    setPayingRecurringId(item.id);
+    try {
+      const targetMonth = (!cashMonth || cashMonth === 'All') ? getCurrentMonthStr() : cashMonth;
+      await api.post(`/finance/cash/recurring/${item.id}/pay`, {
+        month: targetMonth,
+        nominal: cleanNominal,
+      });
+      setRecurringNominals((prev) => ({ ...prev, [item.id]: '' }));
+      await Promise.all([
+        fetchRecurringExpenses(cashMonth),
+        fetchTransactions(cashMonth, cashFilterType, cashSearch),
+        fetchCashSummary(cashMonth),
+      ]);
+    } catch (err) {
+      alert(err.response?.data?.message || 'Gagal mencatat pembayaran');
+    } finally {
+      setPayingRecurringId(null);
     }
   };
 
@@ -4633,6 +4763,143 @@ const Finance = () => {
             </div>
           </div>
 
+          {/* Monthly Recurring Mandatory Expenses Checklist (Auto-Resets Every Month) */}
+          <div className="bg-dark-card border-2 border-black rounded-2xl shadow-tactile-sm overflow-hidden">
+            <div className="p-4 border-b-2 border-black bg-dark-panel flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <h3 className="text-xs font-extrabold text-white uppercase tracking-wider flex items-center gap-2">
+                  <span>📌 Pengeluaran Wajib Bulanan</span>
+                  <span className="px-2 py-0.5 rounded-full bg-indigo-950/70 border border-indigo-500/40 text-indigo-300 text-[10px]">
+                    {formatMonthName(recurringData.month)}
+                  </span>
+                </h3>
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                    recurringData.totalCount > 0 && recurringData.unpaidCount === 0
+                      ? 'bg-emerald-950/60 border-emerald-500/50 text-emerald-300'
+                      : 'bg-amber-950/60 border-amber-500/50 text-amber-300'
+                  }`}
+                >
+                  {recurringData.paidCount} / {recurringData.totalCount} Lunas
+                  {recurringData.unpaidCount > 0 ? ` • ${recurringData.unpaidCount} Belum Dibayar` : ' ✅'}
+                </span>
+                <span className="text-[10px] text-slate-400 hidden md:inline">
+                  Otomatis reset setiap ganti bulan — tinggal isi nominal lalu klik Catat
+                </span>
+              </div>
+
+              <button
+                onClick={() => handleOpenRecurringModal(null)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-extrabold text-black bg-tactile-yellow hover:bg-amber-300 border-2 border-black shadow-tactile-sm transition-all cursor-pointer self-start sm:self-auto"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Tambah Item Wajib</span>
+              </button>
+            </div>
+
+            {recurringData.items.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-400">
+                Belum ada daftar pengeluaran wajib bulanan. Klik <strong className="text-tactile-yellow">+ Tambah Item Wajib</strong> untuk menambahkan (misal: Listrik, WiFi, Air, Sewa).
+              </div>
+            ) : (
+              <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-3">
+                {recurringData.items.map((item) => (
+                  <div
+                    key={item.id}
+                    className={`rounded-xl border-2 p-3 flex flex-col gap-2.5 transition-all ${
+                      item.is_paid
+                        ? 'bg-emerald-950/20 border-emerald-500/35'
+                        : 'bg-dark-panel/70 border-slate-800 hover:border-amber-500/40'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {item.is_paid ? (
+                            <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                          ) : (
+                            <Clock className="h-4 w-4 text-amber-400 shrink-0" />
+                          )}
+                          <span className="text-xs font-extrabold text-white truncate">{item.nama}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] font-bold text-slate-300">
+                            {item.kategori}
+                          </span>
+                          {item.due_day && (
+                            <span className="text-[10px] font-bold text-slate-400">
+                              • Tgl {item.due_day}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          onClick={() => handleOpenRecurringModal(item)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-300 hover:bg-slate-800 transition-colors cursor-pointer"
+                          title="Edit Template Pengeluaran Wajib"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          onClick={() => handleDeleteRecurringTemplate(item)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors cursor-pointer"
+                          title="Hapus dari Daftar Wajib Bulanan"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {item.is_paid ? (
+                      <div className="flex items-center justify-between bg-emerald-950/40 border border-emerald-500/30 rounded-lg px-3 py-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-extrabold uppercase text-emerald-300">Sudah Dibayar</span>
+                          <span className="text-[10px] text-slate-400">({item.paid_date})</span>
+                        </div>
+                        <span className="text-xs font-black font-mono text-emerald-300">
+                          {formatRupiah(item.paid_nominal || 0)}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <div className="relative flex-1">
+                          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold text-slate-400">Rp</span>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            placeholder={item.default_nominal > 0 ? formatInputNominal(String(item.default_nominal)) : 'Isi nominal bulan ini...'}
+                            value={recurringNominals[item.id] ?? ''}
+                            onChange={(e) =>
+                              setRecurringNominals((prev) => ({
+                                ...prev,
+                                [item.id]: formatInputNominal(e.target.value),
+                              }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handlePayRecurringItem(item);
+                              }
+                            }}
+                            className="w-full bg-dark-card border-2 border-black rounded-lg pl-8 pr-2.5 py-1.5 text-xs font-mono font-bold text-white placeholder-slate-500 focus:outline-none focus:border-amber-400"
+                          />
+                        </div>
+                        <button
+                          onClick={() => handlePayRecurringItem(item)}
+                          disabled={payingRecurringId === item.id}
+                          className="px-3 py-1.5 rounded-lg text-[11px] font-extrabold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-black border-2 border-black shadow-tactile-sm transition-all cursor-pointer shrink-0 flex items-center gap-1"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          <span>{payingRecurringId === item.id ? 'Menyimpan...' : 'Catat'}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           {/* Transactions Table */}
           <div className="bg-dark-card border-2 border-black rounded-2xl shadow-tactile-sm overflow-hidden">
             <div className="p-4 border-b-2 border-black bg-dark-panel flex justify-between items-center">
@@ -5245,6 +5512,105 @@ const Finance = () => {
                   className="px-5 py-2 rounded-xl text-xs font-extrabold text-black bg-tactile-yellow border-2 border-black shadow-tactile-sm hover:bg-amber-400"
                 >
                   Generate Periode Ini
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2b: TAMBAH / EDIT PENGELUARAN WAJIB BULANAN */}
+      {showRecurringModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-dark-card border-2 border-black rounded-2xl w-full max-w-md shadow-tactile overflow-hidden">
+            <div className="p-4 border-b-2 border-black bg-dark-panel flex items-center justify-between">
+              <h3 className="text-sm font-black text-white uppercase tracking-wider">
+                {recurringForm.id ? '✏️ Edit Pengeluaran Wajib Bulanan' : '📌 Tambah Pengeluaran Wajib Bulanan'}
+              </h3>
+              <button
+                onClick={() => setShowRecurringModal(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveRecurringTemplate} className="p-5 space-y-4">
+              <div>
+                <label className="block text-[11px] font-extrabold text-slate-300 uppercase mb-1.5">
+                  Nama Pengeluaran Wajib *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Contoh: Biaya Listrik, WiFi, Air PDAM, Sewa Mess..."
+                  value={recurringForm.nama}
+                  onChange={(e) => setRecurringForm({ ...recurringForm, nama: e.target.value })}
+                  className="w-full bg-dark-panel border-2 border-black rounded-xl px-3.5 py-2.5 text-xs font-bold text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-extrabold text-slate-300 uppercase mb-1.5">
+                  Kategori Kas
+                </label>
+                <CustomSelect
+                  value={recurringForm.kategori}
+                  onChange={(val) => setRecurringForm({ ...recurringForm, kategori: val })}
+                  options={['Operasional', 'Beli Akun / Tools', 'Akomodasi / Mess', 'Gaji / Bonus', 'Lainnya']}
+                  placeholder="Pilih kategori..."
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-extrabold text-slate-300 uppercase mb-1.5">
+                    Estimasi Nominal (Opsional)
+                  </label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">Rp</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      placeholder="0 (isi tiap bln)"
+                      value={recurringForm.default_nominal}
+                      onChange={(e) =>
+                        setRecurringForm({ ...recurringForm, default_nominal: formatInputNominal(e.target.value) })
+                      }
+                      className="w-full bg-dark-panel border-2 border-black rounded-xl pl-9 pr-3 py-2 text-xs font-mono font-bold text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-extrabold text-slate-300 uppercase mb-1.5">
+                    Tgl Jatuh Tempo (Opsional)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="31"
+                    placeholder="1 - 31"
+                    value={recurringForm.due_day}
+                    onChange={(e) => setRecurringForm({ ...recurringForm, due_day: e.target.value })}
+                    className="w-full bg-dark-panel border-2 border-black rounded-xl px-3 py-2 text-xs font-mono font-bold text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowRecurringModal(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-extrabold text-slate-300 bg-dark-panel border-2 border-black hover:bg-slate-800 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 rounded-xl text-xs font-extrabold text-black bg-tactile-yellow hover:bg-amber-300 border-2 border-black shadow-tactile-sm cursor-pointer"
+                >
+                  {recurringForm.id ? 'Simpan Perubahan' : 'Tambahkan'}
                 </button>
               </div>
             </form>
