@@ -253,10 +253,10 @@ const fetchTikTokVideoMetricsFromTikWM = async (videoUrl) => {
 
     if (data?.code === 0 && data?.data) {
       const v = data.data;
-      const views   = parseInt(v.play_count,    10) || 0;
-      const likes   = parseInt(v.digg_count,    10) || 0;
+      const views = parseInt(v.play_count, 10) || 0;
+      const likes = parseInt(v.digg_count, 10) || 0;
       const comments = parseInt(v.comment_count, 10) || 0;
-      const shares  = parseInt(v.share_count,   10) || 0;
+      const shares = parseInt(v.share_count, 10) || 0;
 
       if (views > 0 || likes > 0) {
         console.log(`[Social Service]: TikWM direct fetch — ${views} views for ${videoUrl}`);
@@ -529,7 +529,7 @@ const scrapeTikTokViaUserPosts = async (videoUrl, accountUsername) => {
 
 export const syncSocialMetrics = async () => {
   console.log('[Social Service]: Starting social media content metrics synchronization...');
-  
+
   try {
     // 1. Fetch all contents with joined username and streamer name
     const contentsRes = await query(`
@@ -634,7 +634,7 @@ const fetchYoutubeChannelId = async (channelUrl) => {
     const html = await res.text();
     const channelIdMatch = html.match(/channel_id=(UC[a-zA-Z0-9_-]{22})/);
     if (channelIdMatch) return channelIdMatch[1];
-    
+
     const idMatch = html.match(/meta itemprop="channelId" content="(UC[a-zA-Z0-9_-]{22})"/);
     if (idMatch) return idMatch[1];
 
@@ -658,19 +658,19 @@ const fetchYoutubeRssVideos = async (channelId) => {
     const xml = await res.text();
     const entryBlocks = xml.split('<entry>');
     entryBlocks.shift(); // Remove header part before first entry
-    
+
     const videos = [];
     for (const entry of entryBlocks) {
       const titleMatch = entry.match(/<title>([^<]+)<\/title>/);
       const linkMatch = entry.match(/<link[^>]+href="([^"]+)"/);
       const publishedMatch = entry.match(/<published>([^<]+)<\/published>/);
-      
+
       if (titleMatch && linkMatch) {
         // Strip CDATA or XML tags if any
         let title = titleMatch[1].replace(/<!\[CDATA\[(.*?)\]\]>/g, '$1').trim();
         // Convert HTML entities
         title = title.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"');
-        
+
         videos.push({
           title,
           link: linkMatch[1].trim(),
@@ -784,7 +784,7 @@ export const discoverNewContent = async () => {
         if (channelId) {
           const rssVideos = await fetchYoutubeRssVideos(channelId);
           console.log(`[Social Service]: Found ${rssVideos.length} videos in RSS feed for ${acc.streamer_name}`);
-          
+
           for (const video of rssVideos) {
             const existsCheck = await query(
               'SELECT id FROM content WHERE link = $1',
@@ -829,7 +829,7 @@ export const discoverNewContent = async () => {
         const tiktokVideos = await fetchTikTokRssVideos(acc.username, acc.link, 30);
         console.log(`[Social Service]: Found ${tiktokVideos.length} real videos on TikTok for ${acc.streamer_name} (@${acc.username})`);
         await new Promise(r => setTimeout(r, 250));
-        
+
         for (const video of tiktokVideos) {
           if (!video.link) continue;
 
